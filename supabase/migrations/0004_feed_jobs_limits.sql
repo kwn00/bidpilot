@@ -43,6 +43,20 @@ alter table public.collection_runs drop constraint if exists collection_runs_sta
 alter table public.collection_runs
   add constraint collection_runs_status_check check (status in ('running', 'ok', 'warning', 'error'));
 
+-- At most one 'running' row per (job, track): two runs of the same job that
+-- start together (a manual run during a scheduled one, or a backlog of
+-- occurrences delivered after an outage) cannot both start. The second
+-- insert fails with unique_violation (23505) and that run stops. A row left
+-- 'running' by a killed run is closed as 'error' by the next run first.
+-- Closes rows stuck in 'running' before the index is built, so it can be created.
+update public.collection_runs
+  set status = 'error', finished_at = coalesce(finished_at, now()),
+      error = coalesce(error, '시간 초과로 중단됨')
+  where status = 'running' and started_at < now() - interval '10 minutes';
+create unique index if not exists collection_runs_one_running_idx
+  on public.collection_runs (job, coalesce(track, ''))
+  where status = 'running';
+
 -- Vercel Schedules can deliver the same occurrence more than once. A job
 -- inserts (job, execution_id) here before doing any work and stops when the
 -- row already exists. Service role only (RLS on, no policies).
