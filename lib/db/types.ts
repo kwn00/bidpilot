@@ -106,7 +106,8 @@ export type PrespecUpdate = Partial<PrespecRow>;
 
 // ---- public.collection_runs ----------------------------------------------------
 
-export type CollectionRunStatus = "running" | "ok" | "error";
+/** 0004 adds "warning": finished, but the result looks wrong (e.g. a weekday run with no notices). */
+export type CollectionRunStatus = "running" | "ok" | "warning" | "error";
 
 export type CollectionRunRow = {
   id: number;
@@ -126,6 +127,28 @@ export type CollectionRunRow = {
 
 export type CollectionRunInsert = Pick<CollectionRunRow, "job"> & Partial<Omit<CollectionRunRow, "id" | "job">>;
 export type CollectionRunUpdate = Partial<Omit<CollectionRunRow, "id">>;
+
+// ---- public.job_claims (0004) ----------------------------------------------------
+
+/** One row per scheduled execution a job has started; a second delivery finds it and stops. */
+export type JobClaimRow = {
+  job: string;
+  execution_id: string;
+  schedule_name: string | null;
+  claimed_at: string;
+};
+
+export type JobClaimInsert = Pick<JobClaimRow, "job" | "execution_id"> & Partial<Omit<JobClaimRow, "job" | "execution_id">>;
+export type JobClaimUpdate = Partial<JobClaimRow>;
+
+// ---- public.bids_current (0004 view) ---------------------------------------------
+
+/**
+ * The latest 차수 of every 공고번호 with a 차수 closing no earlier than now − 1 day.
+ * The latest 차수 is kept even when it is cancelled or has no close_at, so filter
+ * on close_at and `cancelled` after reading.
+ */
+export type BidCurrentRow = BidRow & { cancelled: boolean };
 
 // ---- public.profiles -----------------------------------------------------------
 
@@ -165,6 +188,7 @@ export type Database = {
       bids: Table<BidRow, BidInsert, BidUpdate>;
       prespecs: Table<PrespecRow, PrespecInsert, PrespecUpdate>;
       collection_runs: Table<CollectionRunRow, CollectionRunInsert, CollectionRunUpdate>;
+      job_claims: Table<JobClaimRow, JobClaimInsert, JobClaimUpdate>;
       profiles: Table<ProfileRow, ProfileInsert, ProfileUpdate>;
       watchlist: Table<
         WatchRow,
@@ -181,7 +205,9 @@ export type Database = {
         ]
       >;
     };
-    Views: { [_ in never]: never };
+    Views: {
+      bids_current: { Row: BidCurrentRow; Relationships: [] };
+    };
     Functions: { [_ in never]: never };
     Enums: { [_ in never]: never };
     CompositeTypes: { [_ in never]: never };
