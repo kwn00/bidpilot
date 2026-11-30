@@ -47,4 +47,10 @@ export type ExtractionMetaRecord = Omit<ExtractionMeta, "files"> & {
   /** Anthropic token usage, for cost tracking. */
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   stopReason?: string;
+  /** Extraction attempts since the notice last changed, this one included (job.ts). */
+  attempts?: number;
+  /** The error of the latest failed attempt. */
+  last_error?: string;
+  /** True once a failed notice has used all its attempts; the job no longer picks it. */
+  gave_up?: boolean;
 };

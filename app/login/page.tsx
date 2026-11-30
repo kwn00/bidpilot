@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { publicSupabaseEnv } from "@/lib/supabase/env";
 import { safeNextPath } from "@/lib/supabase/redirect";
 import { LoginForm } from "./LoginForm";
+import { signupsOpen } from "./signups";
 import styles from "./login.module.css";
 
 // 로그인: email magic link (Supabase Auth). Signing in is optional: every page
@@ -112,11 +113,18 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
     );
   }
 
+  const inviteOnly = !signupsOpen();
   return (
     <div className="page">
-      <Head lede="메일로 받은 링크를 누르면 로그인됩니다. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다." />
+      <Head
+        lede={
+          inviteOnly
+            ? "지금은 초대받은 이메일 주소로만 로그인할 수 있어요. 초대가 필요하면 관리자에게 요청해 주세요. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
+            : "메일로 받은 링크를 누르면 로그인됩니다. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
+        }
+      />
       <div className={styles.wrap}>
-        <LoginForm next={next} initialError={one(params.error) === "link" ? LINK_ERROR : undefined} />
+        <LoginForm next={next} initialError={one(params.error) === "link" ? LINK_ERROR : undefined} inviteOnly={inviteOnly} />
         <WithoutSignIn />
       </div>
     </div>

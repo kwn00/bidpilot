@@ -1,26 +1,49 @@
 import "server-only";
 
-// Per-user daily limit for the Claude writing routes, stored in
-// public.ai_usage through consume_ai_call() (0003_ai_usage.sql). The call
-// is counted before the model runs, so an aborted or failed generation
-// still counts: the limit bounds spend, not successful drafts.
+// Daily limits for the Claude writing routes, stored in public.ai_usage
+// through consume_ai_call(): a per-user limit (0003_ai_usage.sql) and a
+// service-wide cap on the calls of all users together (0004_feed_jobs_limits.sql),
+// since anyone can sign up. The call is counted before the model runs, so an
+// aborted or failed generation still counts: the limits bound spend, not
+// successful drafts.
 //
-// Fails closed: without the service-role client or the migration, the
-// routes answer 503 rather than spend credit without a limit.
+// Fails closed: without the service-role client or the migrations, the
+// routes answer 503 rather than spend credit without a limit. The one
+// fallback: while 0004 is not applied, the 0003 function (per-user limit
+// only) is used, and that is logged once.
 
 import { isoLocal } from "../domain/format";
 import { adminConfigured, createAdminClient } from "../supabase/admin";
 
 export const DEFAULT_DAILY_LIMIT = 20;
+export const DEFAULT_GLOBAL_DAILY_LIMIT = 200;
 
+/** BIDPILOT_AI_DAILY_LIMIT: Claude calls per user per KST day (1-1000, default 20). */
 export function dailyLimit(env: { [key: string]: string | undefined } = process.env): number {
   const n = Number(env.BIDPILOT_AI_DAILY_LIMIT);
   return Number.isInteger(n) && n >= 1 && n <= 1000 ? n : DEFAULT_DAILY_LIMIT;
 }
 
-export type QuotaResult = { ok: true; used: number; limit: number } | { ok: false; reason: "limit" | "unavailable"; limit: number };
+/** BIDPILOT_AI_GLOBAL_DAILY_LIMIT: Claude calls of all users together per KST day (1-100000, default 200). */
+export function globalDailyLimit(env: { [key: string]: string | undefined } = process.env): number {
+  const raw = env.BIDPILOT_AI_GLOBAL_DAILY_LIMIT?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= 100_000 ? n : DEFAULT_GLOBAL_DAILY_LIMIT;
+}
 
-export type ConsumeFn = (args: { p_user: string; p_day: string; p_limit: number }) => Promise<{ data: number | null; error: { message: string } | null }>;
+/**
+ * `limit`: this user's daily limit used up. `global`: the service-wide cap for
+ * today is reached. `unavailable`: the limits could not be checked.
+ */
+export type QuotaResult =
+  | { ok: true; used: number; limit: number }
+  | { ok: false; reason: "limit" | "global" | "unavailable"; limit: number };
+
+export type ConsumeArgs = { p_user: string; p_day: string; p_limit: number; p_global_limit?: number };
+
+export type ConsumeFn = (
+  args: ConsumeArgs,
+) => Promise<{ data: number | null; error: { code?: string; message: string } | null }>;
 
 function defaultConsume(): ConsumeFn | null {
   if (!adminConfigured()) return null;
@@ -31,23 +54,56 @@ function defaultConsume(): ConsumeFn | null {
   };
 }
 
-/** Count one call for `userId` today (Asia/Seoul), unless today's limit is used up. */
-export async function consumeAiCall(userId: string, now: Date = new Date(), consume: ConsumeFn | null = defaultConsume()): Promise<QuotaResult> {
+/**
+ * PostgREST PGRST202 (no function matches these named arguments) or Postgres
+ * 42883: the database still has the 0003 consume_ai_call without p_global_limit.
+ */
+function isSignatureMismatch(error: { code?: string; message: string }): boolean {
+  if (error.code === "PGRST202" || error.code === "42883") return true;
+  return /p_global_limit/.test(error.message) && /could not find|does not exist/i.test(error.message);
+}
+
+let oldFunctionLogged = false;
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 200) : "unknown error");
+
+/**
+ * Count one call for `userId` today (Asia/Seoul), unless the user's limit or
+ * the service-wide cap for today is used up.
+ */
+export async function consumeAiCall(
+  userId: string,
+  now: Date = new Date(),
+  consume: ConsumeFn | null = defaultConsume(),
+): Promise<QuotaResult> {
   const limit = dailyLimit();
+  const globalLimit = globalDailyLimit();
   if (!consume) {
     console.error("[ai] daily limit unavailable: SUPABASE_SECRET_KEY is not set");
     return { ok: false, reason: "unavailable", limit };
   }
+  const base = { p_user: userId, p_day: isoLocal(now), p_limit: limit };
   try {
-    const { data, error } = await consume({ p_user: userId, p_day: isoLocal(now), p_limit: limit });
+    let { data, error } = await consume({ ...base, p_global_limit: globalLimit });
+    if (error && isSignatureMismatch(error)) {
+      if (!oldFunctionLogged) {
+        oldFunctionLogged = true;
+        console.warn(
+          "[ai] consume_ai_call has no service-wide cap yet (apply supabase/migrations/0004_feed_jobs_limits.sql); only the per-user limit applies:",
+          error.code ?? error.message.slice(0, 200),
+        );
+      }
+      ({ data, error } = await consume(base));
+    }
     if (error) {
       console.error(`[ai] daily limit unavailable: ${error.message.slice(0, 200)}`);
       return { ok: false, reason: "unavailable", limit };
     }
     if (data === null) return { ok: false, reason: "limit", limit };
+    if (data < 0) return { ok: false, reason: "global", limit: globalLimit };
     return { ok: true, used: data, limit };
   } catch (err) {
-    console.error(`[ai] daily limit unavailable: ${err instanceof Error ? err.message.slice(0, 200) : "unknown error"}`);
+    console.error(`[ai] daily limit unavailable: ${errorText(err)}`);
     return { ok: false, reason: "unavailable", limit };
   }
 }

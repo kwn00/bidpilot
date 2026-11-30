@@ -148,6 +148,54 @@ describe("SW filter: facility maintenance", () => {
   });
 });
 
+describe("SW filter: title terms added in the 2026-11-30 review", () => {
+  const sw = (title: string) => classifySw({ bidNtceNm: title }, []);
+  it.each([
+    ["AI 기반 민원 상담 서비스 구축", "AI"],
+    ["생성형AI 도입 컨설팅", "AI"],
+    ["ICT 융합 스마트팜 실증 용역", "ICT"],
+    ["2027년 정보화전략계획(ISP) 수립 용역", "ISP"],
+    ["차세대 학사행정 ISMP 수립", "ISMP"],
+    ["행정정보 DB구축 용역", "DB"],
+    ["DBMS 라이선스 및 기술지원", "DBMS"],
+    ["도시계획 GIS 고도화", "GIS"],
+    ["민원 안내 챗봇 운영", "챗봇"],
+    ["학교 디지털 전환 컨설팅", "디지털"],
+    ["학사관리 프로그램 개발", "프로그램"],
+    ["정보통신 감리 용역", "정보통신"],
+    ["정보보안 취약점 진단 용역", "정보보안"],
+    ["사이버 보안관제 위탁 운영", "보안관제"],
+    ["전자결재 연계 개선", "전자결재"],
+    ["무인민원발급 키오스크 운영 용역", "키오스크"],
+    ["문서중앙화 솔루션 도입", "솔루션"],
+    ["메타버스 홍보관 조성 용역", "메타버스"],
+    ["하천 디지털 트윈 구축", "디지털 트윈"],
+    ["교통 빅데이터 분석 용역", "빅데이터"],
+    ["행정 클라우드 전환 용역", "클라우드"],
+  ])("keeps %s (%s)", (title, word) => {
+    const c = sw(title);
+    expect(c.isSw).toBe(true);
+    expect(c.reasons.join(" ")).toContain(word);
+  });
+
+  it.each(["청사 청소용역", "본관 경비용역", "직원 급식 위탁 운영", "AIR 필터 교체 용역", "KDB 협력 행사 대행", "SWAT 훈련장 조성"])("drops %s", (title) => {
+    expect(sw(title).isSw).toBe(false);
+  });
+
+  it("counts 프로그램 / 디지털 only next to SW work; alone they are left to the 1468 check", () => {
+    expect(sw("청소년 문화 프로그램 운영 용역")).toMatchObject({ isSw: false, ambiguous: true });
+    expect(sw("디지털 성범죄 예방교육 용역")).toMatchObject({ isSw: false, ambiguous: true });
+    expect(classifySw({ bidNtceNm: "청소년 문화 프로그램 운영 용역" }, ["1468"]).isSw).toBe(true);
+  });
+
+  it("marks titles that do not rule SW out as ambiguous, facility work as not", () => {
+    expect(sw("[긴급] 2027년 업무환경 개선 용역").ambiguous).toBe(true);
+    expect(sw("청사 시설물 유지관리 용역").ambiguous).toBe(true);
+    expect(sw("청사 청소 및 경비 용역").ambiguous).toBe(false);
+    expect(sw("홈페이지 유지관리 용역").ambiguous).toBe(false);
+  });
+});
+
 describe("attachments", () => {
   it("pairs ntceSpecDocUrl with ntceSpecFileNm and skips empty slots", () => {
     expect(attachmentsFromItem(ITEM_NEGOTIATION)).toEqual([

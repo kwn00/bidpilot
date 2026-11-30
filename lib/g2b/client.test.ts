@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createG2bClient, normalizeServiceKey } from "./client";
-import { G2bKeyError, G2bQuotaError } from "./envelope";
+import { G2bDeadlineError, G2bKeyError, G2bQuotaError } from "./envelope";
 import { BID_SERVICE, OPS } from "./spec";
 import { errorEnvelope, gatewayXmlError, okEnvelope } from "./__fixtures__/g2b";
 
@@ -140,14 +140,57 @@ describe("G2bClient.list", () => {
     expect((err as Error).message).toContain("활용신청");
   });
 
-  it("drops to 100 rows per page once if 999 is rejected with 07", async () => {
+  it("drops to 100 rows per page if 999 is rejected with 07, for that operation only", async () => {
     const { c, calls } = client((u) =>
-      u.searchParams.get("numOfRows") === "999" ? { body: errorEnvelope("07", "입력범위값 초과 에러") } : { body: okEnvelope(rows(3)) },
+      u.searchParams.get("numOfRows") === "999" && u.pathname.endsWith("getBidPblancListInfoServc02")
+        ? { body: errorEnvelope("07", "입력범위값 초과 에러") }
+        : { body: okEnvelope(rows(3)) },
     );
     const r = await c.list(BID_SERVICE, OPS.bidListServc, params);
     expect(r.items).toHaveLength(3);
+    await c.list(BID_SERVICE, OPS.bidListServc, params);
     await c.list(BID_SERVICE, OPS.bidRegion, params);
-    expect(calls.map((u) => u.searchParams.get("numOfRows"))).toEqual(["999", "100", "100"]);
+    expect(calls.map((u) => [u.pathname.split("/").pop(), u.searchParams.get("numOfRows")])).toEqual([
+      ["getBidPblancListInfoServc02", "999"],
+      ["getBidPblancListInfoServc02", "100"],
+      ["getBidPblancListInfoServc02", "100"],
+      ["getBidPblancListInfoPrtcptPsblRgn02", "999"],
+    ]);
+  });
+
+  it("keeps 999 when 100 is rejected with 07 too (the window was out of range, not the page size)", async () => {
+    let windowOk = false;
+    const { c, calls } = client(() => (windowOk ? { body: okEnvelope(rows(2)) } : { body: errorEnvelope("07", "입력범위값 초과 에러") }));
+    await expect(c.list(BID_SERVICE, OPS.bidListServc, params)).rejects.toMatchObject({ kind: "range", code: "07" });
+    windowOk = true;
+    await c.list(BID_SERVICE, OPS.bidListServc, params);
+    expect(calls.map((u) => u.searchParams.get("numOfRows"))).toEqual(["999", "100", "999"]);
+  });
+
+  it("does not change the page size on other parameter errors", async () => {
+    const { c, calls } = client(() => ({ body: errorEnvelope("10", "잘못된 요청 파라미터 에러") }));
+    await expect(c.list(BID_SERVICE, OPS.bidListServc, params)).rejects.toMatchObject({ kind: "param" });
+    expect(calls.map((u) => u.searchParams.get("numOfRows"))).toEqual(["999"]);
+  });
+
+  it("sends nothing after the deadline and does not retry past it", async () => {
+    const { c, calls } = client(() => ({ status: 503, body: "busy" }), { backoffMs: 60_000 });
+    await expect(c.list(BID_SERVICE, OPS.bidListServc, params, { deadline: Date.now() - 1 })).rejects.toBeInstanceOf(G2bDeadlineError);
+    expect(calls).toHaveLength(0);
+    // A 60 s backoff would end after a deadline 5 s away: the 503 is reported without a retry.
+    await expect(c.list(BID_SERVICE, OPS.bidListServc, params, { deadline: Date.now() + 5_000 })).rejects.toMatchObject({ kind: "server" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("aborts a request in flight at the deadline", async () => {
+    const slow = (async (_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      })) as typeof fetch;
+    const c = createG2bClient({ serviceKey: KEY, fetch: slow, sleep: async () => {} });
+    const started = Date.now();
+    await expect(c.list(BID_SERVICE, OPS.bidListServc, params, { deadline: Date.now() + 50 })).rejects.toBeInstanceOf(G2bDeadlineError);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("never puts the key in errors or logs", async () => {

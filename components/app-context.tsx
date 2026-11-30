@@ -37,10 +37,13 @@ export function collectedLabel(iso: string): string {
   return `${shortDate(iso)} ${timeOfDay(iso)}`;
 }
 
-/** "가상 데이터" in demo mode; "실데이터 · 마지막 수집 …" in live mode. */
-export function ModeBadge() {
+/**
+ * "가상 데이터" in demo mode; "실데이터 · 마지막 수집 …" in live mode.
+ * `origin` labels one record by where it came from instead of the page's mode.
+ */
+export function ModeBadge({ origin }: { origin?: DataMode }) {
   const { mode, collectedAt } = useAppInfo();
-  if (mode === "demo") return <span className="demo-badge">가상 데이터</span>;
+  if ((origin ?? mode) === "demo") return <span className="demo-badge">가상 데이터</span>;
   return (
     <span className="live-badge">
       <span className="live-badge__dot" aria-hidden="true" />

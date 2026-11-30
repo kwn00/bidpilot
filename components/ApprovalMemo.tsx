@@ -90,7 +90,7 @@ function MemoBody({
           {done ? <CheckCheck aria-hidden="true" size={15} /> : <Stamp aria-hidden="true" size={15} />}
           {done ? "결재 완료" : `${APPROVERS[signed]} 결재`}
         </button>
-        {aiConfigured && (
+        {aiConfigured && bid.source === "live" && (
           <button
             type="button"
             className="btn btn--ghost btn--sm"

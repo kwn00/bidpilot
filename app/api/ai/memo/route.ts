@@ -5,6 +5,7 @@
 import { aiRoute } from "@/lib/ai/route";
 
 export const runtime = "nodejs";
+// lib/ai/route.ts stops the stream at STREAM_DEADLINE_MS (100 s), inside this limit.
 export const maxDuration = 120;
 
 export const POST = aiRoute("memo");

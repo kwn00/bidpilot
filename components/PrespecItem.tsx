@@ -7,10 +7,12 @@ import { safeHref } from "./labels";
 // A pre-spec (사전규격). No state, so it renders on the server (사전규격 page)
 // and inside the client feed rail alike.
 
-export function PrespecItem({ p, compact }: { p: Prespec; compact?: boolean }) {
+/** `now`: the server render's clock (ISO), so the server HTML and hydration agree at the deadline. */
+export function PrespecItem({ p, now, compact }: { p: Prespec; now: string; compact?: boolean }) {
   const converted = p.linkedBidIds.length > 0;
-  const closed = Date.parse(p.opinionCloseAt) < Date.now();
-  const left = daysUntil(p.opinionCloseAt);
+  const at = new Date(now);
+  const closed = Date.parse(p.opinionCloseAt) < at.getTime();
+  const left = daysUntil(p.opinionCloseAt, at);
   const specs = p.specUrls
     .map((s) => ({ name: s.name, href: safeHref(s.url) }))
     .filter((s): s is { name: string; href: string } => s.href !== null);

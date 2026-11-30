@@ -14,12 +14,15 @@ export function BidCard({
   onToggleWatch,
   companyName,
   headingLevel = 3,
+  now,
 }: {
   match: MatchResult;
   watched: boolean;
   onToggleWatch: (id: string) => void;
   companyName: string;
   headingLevel?: 3 | 4;
+  /** The server render's clock (ISO), so D-day and 마감 hydrate without a mismatch. */
+  now: string;
 }) {
   const { bid, verdict, checks, fit, fitReasons, excludedBy } = match;
   const passCount = checks.filter((c) => c.status === "pass").length;
@@ -52,7 +55,7 @@ export function BidCard({
         {excludedBy && <span className="tag">제외 키워드로 숨김</span>}
         <span className="bid-card__spacer" />
         <span className="bid-card__due">
-          <DDay date={bid.closeAt} />
+          <DDay date={bid.closeAt} now={now} />
           <span className="bid-card__date">{shortDate(bid.closeAt)} 마감</span>
         </span>
       </div>
@@ -103,6 +106,7 @@ export function BidCard({
         className={`watch-btn${watched ? " is-on" : ""}`}
         aria-pressed={watched}
         aria-label={`관심 공고: ${bid.title}`}
+        data-id={bid.id}
         onClick={() => onToggleWatch(bid.id)}
       >
         {watched ? <BookmarkCheck aria-hidden="true" size={18} /> : <Bookmark aria-hidden="true" size={18} />}

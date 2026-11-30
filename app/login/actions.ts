@@ -5,10 +5,15 @@ import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { safeNextPath } from "@/lib/supabase/redirect";
+import { signupsOpen } from "./signups";
 
 // Sends the magic link. Runs on the server so it works without JavaScript and
 // so the code verifier cookie (PKCE) is set by the same server that later
 // exchanges the code in app/auth/callback/route.ts.
+//
+// With BIDPILOT_SIGNUPS=closed (app/login/signups.ts) no account is created:
+// Supabase refuses an unknown address, and the form answers exactly as for a
+// sent link, so it never tells whether an address has an account.
 
 export type LoginState =
   | { status: "idle"; email: string; error?: undefined }
@@ -38,6 +43,13 @@ async function requestOrigin(): Promise<string | null> {
   if (!host || /[/\s]/.test(host)) return null;
   const proto = h.get("x-forwarded-proto") ?? (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ? "http" : "https");
   return `${proto}://${host}`;
+}
+
+/** Supabase's answer to `shouldCreateUser: false` for an address without an account. */
+function isNoAccount(error: unknown): boolean {
+  if (!isAuthApiError(error)) return false;
+  if (error.code === "otp_disabled" || error.code === "signup_disabled" || error.code === "user_not_found") return true;
+  return /signups? not allowed/i.test(error.message);
 }
 
 function messageFor(error: unknown): string {
@@ -79,10 +91,16 @@ export async function requestMagicLink(_prev: LoginState, formData: FormData): P
   // Always carry ?next= (even "/"), so an email template built on
   // {{ .RedirectTo }} can append its own parameters with "&" (docs/AUTH.md).
   const emailRedirectTo = `${origin}/auth/callback?next=${encodeURIComponent(next)}`;
+  const open = signupsOpen();
   const { error } = await supabase.auth.signInWithOtp({
     email: parsed.data,
-    options: { emailRedirectTo, shouldCreateUser: true },
+    options: { emailRedirectTo, shouldCreateUser: open },
   });
+  if (error && !open && isNoAccount(error)) {
+    // Invitation only: the same answer as a sent link (the page says to ask for an invitation).
+    console.info("[auth] magic link not sent: no account and sign-ups are closed");
+    return { status: "sent", email: parsed.data };
+  }
   if (error) {
     // The code only: never the address.
     console.warn("[auth] magic link not sent:", error.code ?? error.name);

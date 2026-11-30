@@ -10,12 +10,19 @@ import "server-only";
 //   403  cross-site request (Origin from another host)
 //   401  no signed-in Supabase user (auth.getUser, verified by Supabase Auth)
 //   413 / 400  body over 256 KiB, not JSON, bad bidId, invalid profile
-//   404  the notice is not in this app's data (the bid is always loaded here,
-//        never taken from the client); 503 when it cannot be loaded
-//   429  today's per-user limit is used up (usage.ts, 0003_ai_usage.sql)
+//   404  the notice is not in the live data (the bid is always loaded here
+//        from Supabase, never taken from the client, and never from the demo
+//        set, even while the pages show demo notices); 503 when it cannot be loaded
+//   429  today's per-user limit or the service-wide daily cap is used up
+//        (usage.ts, 0003_ai_usage.sql, 0004_feed_jobs_limits.sql)
 //   then the model runs. Errors before the first word map to 429 / 503 / 502
 //   with a short Korean `{ error }` the client shows as is; once text has
 //   started, a short note is appended instead (refusal, length cap, drop).
+//
+// Length: the answers are short documents (draft ~900자, memo 4~5문장), so
+// max_tokens stays small (thinking counts against it too), and a wall-clock
+// guard ends the stream before the route's maxDuration (120 s), so a long
+// answer always ends with the length note instead of being cut by the platform.
 //
 // Model: BIDPILOT_WRITE_MODEL, default claude-sonnet-5-5 (the owner's plan).
 // Server-side refusal fallback is on (`fallbacks: "default"`): on a policy
@@ -37,6 +44,16 @@ export const DEFAULT_WRITE_MODEL = "claude-sonnet-5-5";
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 export const MAX_BODY_BYTES = 256 * 1024;
 
+/**
+ * Output cap per answer, thinking included. The draft prompt asks for about
+ * 900 Korean characters (roughly 1,000-1,500 tokens) and the memo for one
+ * paragraph; the rest is room for adaptive thinking at effort "medium".
+ */
+export const MAX_TOKENS: { [K in AiKind]: number } = { draft: 5_000, memo: 4_000 };
+
+/** Stop streaming this long after the request to Claude starts: the routes' maxDuration is 120 s. */
+export const STREAM_DEADLINE_MS = 100_000;
+
 export function writeModel(env: { [key: string]: string | undefined } = process.env): string {
   return env.BIDPILOT_WRITE_MODEL?.trim() || DEFAULT_WRITE_MODEL;
 }
@@ -50,6 +67,7 @@ export const COPY = {
   notFound: "공고를 찾지 못해 초안을 만들지 못했어요.",
   loadFailed: "공고를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.",
   limit: (n: number) => `오늘 Claude 사용 한도(${n}회)를 모두 썼어요. 내일 다시 시도해 주세요.`,
+  globalLimit: "오늘 서비스 전체 사용 한도에 도달했어요. 기본 초안을 그대로 쓰거나 내일 다시 시도해 주세요.",
   rateLimited: "요청이 많아 잠시 멈췄어요. 1~2분 뒤에 다시 눌러 주세요.",
   busy: "Claude가 잠시 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.",
   refused: "Claude가 이 요청에 답하지 않았어요. 기본 초안을 그대로 사용하세요.",
@@ -150,12 +168,22 @@ function tailNote(stopReason: string | null | undefined): string {
   return "";
 }
 
-/** Stream the model's text. Waits for the first words so early failures still get a proper status. */
-export async function streamText(client: StreamClient, model: string, prompt: WritePrompt, signal?: AbortSignal): Promise<Response> {
+/**
+ * Stream the model's text. Waits for the first words so early failures still
+ * get a proper status. After `limits.deadlineMs` the stream is stopped and
+ * ends with the length note, like a max_tokens stop.
+ */
+export async function streamText(
+  client: StreamClient,
+  model: string,
+  prompt: WritePrompt,
+  signal?: AbortSignal,
+  limits: { maxTokens: number; deadlineMs: number } = { maxTokens: MAX_TOKENS.draft, deadlineMs: STREAM_DEADLINE_MS },
+): Promise<Response> {
   const stream = client.beta.messages.stream(
     {
       model,
-      max_tokens: 16_000,
+      max_tokens: limits.maxTokens,
       system: prompt.system,
       messages: [{ role: "user", content: prompt.user }],
       output_config: { effort: "medium" },
@@ -164,6 +192,12 @@ export async function streamText(client: StreamClient, model: string, prompt: Wr
     },
     { signal },
   );
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stream.abort();
+  }, limits.deadlineMs);
+  const settle = () => clearTimeout(timer);
   const events = stream[Symbol.asyncIterator]();
 
   let first: string | null = null;
@@ -178,9 +212,12 @@ export async function streamText(client: StreamClient, model: string, prompt: Wr
       }
     }
   } catch (err) {
+    settle();
+    if (timedOut) return jsonError(503, COPY.busy);
     return apiErrorResponse(err);
   }
   if (first === null) {
+    settle();
     const final = await stream.finalMessage().catch(() => null);
     return final?.stop_reason === "refusal" ? jsonError(422, COPY.refused) : jsonError(502, COPY.empty);
   }
@@ -195,8 +232,9 @@ export async function streamText(client: StreamClient, model: string, prompt: Wr
         for (;;) {
           const { done, value } = await events.next();
           if (done) {
-            const final = await stream.finalMessage().catch(() => null);
-            const note = tailNote(final?.stop_reason);
+            settle();
+            const final = timedOut ? null : await stream.finalMessage().catch(() => null);
+            const note = timedOut ? NOTE.maxTokens : tailNote(final?.stop_reason);
             if (note) controller.enqueue(encoder.encode(note));
             controller.close();
             return;
@@ -208,7 +246,14 @@ export async function streamText(client: StreamClient, model: string, prompt: Wr
           }
         }
       } catch (err) {
-        if (!(err instanceof Anthropic.APIUserAbortError)) {
+        settle();
+        if (timedOut) {
+          try {
+            controller.enqueue(encoder.encode(NOTE.maxTokens));
+          } catch {
+            /* the client is gone */
+          }
+        } else if (!(err instanceof Anthropic.APIUserAbortError)) {
           console.error(`[ai] stream ended early: ${err instanceof Error ? err.name : "unknown error"}`);
           try {
             controller.enqueue(encoder.encode(NOTE.dropped));
@@ -224,6 +269,7 @@ export async function streamText(client: StreamClient, model: string, prompt: Wr
       }
     },
     cancel() {
+      settle();
       stream.abort();
     },
   });
@@ -271,10 +317,17 @@ export function aiHandler(kind: AiKind, deps: AiDeps): (request: Request) => Pro
 
     const now = deps.now();
     const quota = await deps.consume(userId, now);
-    if (!quota.ok) return quota.reason === "limit" ? jsonError(429, COPY.limit(quota.limit)) : jsonError(503, COPY.unavailable);
+    if (!quota.ok) {
+      if (quota.reason === "limit") return jsonError(429, COPY.limit(quota.limit));
+      if (quota.reason === "global") return jsonError(429, COPY.globalLimit);
+      return jsonError(503, COPY.unavailable);
+    }
 
     const match = matchBid(bid, profile.profile, now);
-    return streamText(deps.client(), deps.model(), PROMPTS[kind](match, profile.profile), request.signal);
+    return streamText(deps.client(), deps.model(), PROMPTS[kind](match, profile.profile), request.signal, {
+      maxTokens: MAX_TOKENS[kind],
+      deadlineMs: STREAM_DEADLINE_MS,
+    });
   };
 }
 
@@ -283,7 +336,7 @@ export function aiHandler(kind: AiKind, deps: AiDeps): (request: Request) => Pro
 let shared: Anthropic | null = null;
 
 export async function defaultDeps(): Promise<AiDeps> {
-  const [{ createClient }, { getDataSource }] = await Promise.all([import("../supabase/server"), import("../data")]);
+  const [{ createClient }, { getLiveSource }] = await Promise.all([import("../supabase/server"), import("../data")]);
   return {
     configured: () => Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
     userId: async () => {
@@ -292,7 +345,11 @@ export async function defaultDeps(): Promise<AiDeps> {
       const { data, error } = await supabase.auth.getUser();
       return error || !data.user ? null : data.user.id;
     },
-    loadBid: async (id) => (await getDataSource()).getBid(id),
+    // Live notices only: demo notices are fictional and must not reach Claude.
+    loadBid: async (id) => {
+      const live = await getLiveSource();
+      return live ? live.getBid(id) : null;
+    },
     consume: (userId, now) => consumeAiCall(userId, now),
     client: () => (shared ??= new Anthropic({ maxRetries: 1, timeout: 120_000 })),
     now: () => new Date(),

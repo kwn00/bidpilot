@@ -100,6 +100,15 @@ describe("runCollect (dry run, fake API)", () => {
     expect(perNotice.length).toBeGreaterThan(0);
     expect(perNotice[0].params).toMatchObject({ bidNtceOrd: expect.stringMatching(/^\d{3}$/) });
     expect(s.steps[0].warnings.join(" ")).toContain("기간 조회 실패");
+    // Title-SW notices first; then the one whose title does not rule SW out ("업무환경 개선"):
+    // its 1468 row makes it SW. Facility work ("청소 및 경비") is not looked up.
+    const looked = perNotice.map((c) => c.params.bidNtceNo);
+    expect(looked).toContain("R26BK90000404");
+    expect(looked).not.toContain("R26BK90000303");
+    expect(looked.indexOf("R26BK90000404")).toBe(looked.length - 1);
+    expect(s.steps[0].kept).toBe(3);
+    const region = calls.filter((c) => c.operation === OPS.bidRegion && c.params.inqryDiv === "2").map((c) => c.params.bidNtceNo);
+    expect(region).toContain("R26BK90000404");
   });
 
   it("reports error when the notice list itself fails", async () => {

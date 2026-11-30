@@ -36,6 +36,9 @@ function row(overrides: Partial<CandidateRow> = {}): CandidateRow {
     close_at: "2026-12-10T01:00:00Z",
     posted_at: "2026-11-30T00:30:00Z",
     updated_at: "2026-11-30T01:10:00.123456+00:00",
+    requirements_status: "api_only",
+    extraction_meta: null,
+    notice_kind: "등록공고",
     ...overrides,
   };
 }

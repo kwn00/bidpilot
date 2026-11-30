@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, Radar, Search } from "lucide-react";
+import { ChevronDown, Info, Radar, Search } from "lucide-react";
 import type { Bid, ContractMethod, MatchResult, Prespec, Verdict } from "@/lib/domain/types";
 import { VERDICT_LABEL, matchEvery } from "@/lib/domain/match";
 import { dayOfMonth, daysUntil, longToday, nextBusinessDays, sameKstDay, shortDate, weekdayName } from "@/lib/domain/format";
@@ -29,7 +29,19 @@ const WEEK_DOTS_MAX = 3;
 /** Lower-case and drop spaces, so "정보 시스템" finds "정보시스템". */
 const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 
-export function TodayView({ bids, prespecs, now }: { bids: Bid[]; prespecs: Prespec[]; now: string }) {
+export function TodayView({
+  bids,
+  prespecs,
+  now,
+  truncatedAt,
+}: {
+  bids: Bid[];
+  prespecs: Prespec[];
+  /** The server's clock (ISO), so the server HTML and hydration agree on D-day and 마감. */
+  now: string;
+  /** Set when listBids() was cut at this many notices (the ones closing latest were left out). */
+  truncatedAt?: number;
+}) {
   const { profile, watchlist, toggleWatch } = useWorkspace();
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("verdict");
@@ -126,6 +138,7 @@ export function TodayView({ bids, prespecs, now }: { bids: Bid[]; prespecs: Pres
                 onToggleWatch={toggleWatch}
                 companyName={profile.companyName}
                 headingLevel={level}
+                now={now}
               />
             </li>
           ))}
@@ -238,6 +251,16 @@ export function TodayView({ bids, prespecs, now }: { bids: Bid[]; prespecs: Pres
             </p>
           </div>
 
+          {truncatedAt !== undefined && (
+            <p className="callout" role="note">
+              <Info aria-hidden="true" size={16} />
+              <span>
+                진행 중인 공고가 많아 마감이 가까운 {truncatedAt.toLocaleString("ko-KR")}건만 불러왔어요. 마감이 더 늦은 공고 일부는 이 피드와
+                판정 건수에 빠져 있어요.
+              </span>
+            </p>
+          )}
+
           {list.length === 0 &&
             (matches.length === 0 ? (
               <div className="empty">
@@ -317,7 +340,7 @@ export function TodayView({ bids, prespecs, now }: { bids: Bid[]; prespecs: Pres
               <ul className="rail__list">
                 {prespecs.map((p) => (
                   <li key={p.id}>
-                    <PrespecItem p={p} compact />
+                    <PrespecItem p={p} now={now} compact />
                   </li>
                 ))}
               </ul>

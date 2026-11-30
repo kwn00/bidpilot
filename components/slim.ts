@@ -1,15 +1,5 @@
-// List pages send hundreds of notices to the browser, where they are matched
-// against the viewer's profile. Leave out what list views never show.
+// List pages send up to 1,000 notices to the browser, where they are matched
+// against the viewer's profile. DataSource.listBids() already returns rows
+// trimmed this way; the rule lives next to the list contract in lib/data.
 
-import type { Bid } from "@/lib/domain/types";
-
-/** A notice trimmed for feeds and previews; still a valid Bid for the engine. */
-export function listBid(bid: Bid): Bid {
-  return {
-    ...bid,
-    summary: "",
-    scope: [],
-    attachments: [],
-    competition: bid.competition.incumbent ? { incumbent: bid.competition.incumbent } : {},
-  };
-}
+export { listBid } from "@/lib/data/open-bids";

@@ -5,19 +5,23 @@ const NOW = new Date("2026-12-01T01:00:00Z");
 const source = createDemoSource(() => NOW);
 
 describe("demo data source", () => {
-  it("lists open demo notices, newest posted first", async () => {
-    const bids = await source.listBids();
+  it("lists open demo notices, closing soonest first, trimmed like live rows", async () => {
+    const { bids, truncated } = await source.listBids();
     expect(source.mode).toBe("demo");
     expect(bids).toHaveLength(18);
+    expect(truncated).toBe(false);
     for (let i = 1; i < bids.length; i++) {
-      expect(Date.parse(bids[i - 1].postedAt)).toBeGreaterThanOrEqual(Date.parse(bids[i].postedAt));
+      expect(Date.parse(bids[i - 1].closeAt)).toBeLessThanOrEqual(Date.parse(bids[i].closeAt));
     }
     expect(bids.every((b) => b.source === "demo" && b.requirementsStatus === "extracted")).toBe(true);
+    expect(bids.every((b) => b.summary === "" && b.scope.length === 0)).toBe(true);
+    // The detail read stays complete.
+    expect((await source.getBid("b01"))?.summary).not.toBe("");
   });
 
   it("rebuilds the set for a new day, so demo notices never go stale", async () => {
     const later = createDemoSource(() => new Date("2026-12-31T01:00:00Z"));
-    const bids = await later.listBids();
+    const { bids } = await later.listBids();
     expect(bids).toHaveLength(18);
     expect(bids.every((b) => Date.parse(b.closeAt) > Date.parse("2026-12-31T01:00:00Z"))).toBe(true);
   });
@@ -34,6 +38,16 @@ describe("demo data source", () => {
     expect(profile.companyName).toBe("㈜솔마루소프트");
     expect(await source.getWatchlist()).toEqual(["b01", "b03"]);
     expect(await source.lastCollectedAt()).toBeNull();
+  });
+
+  it("resolves watched demo ids, keeping the order and marking unknown ones missing", async () => {
+    const out = await source.getWatchedBids(["b03", "nope", "b01", "b03", "../x"]);
+    expect(out.map((w) => [w.id, w.state])).toEqual([
+      ["b03", "open"],
+      ["nope", "missing"],
+      ["b01", "open"],
+    ]);
+    expect(out[0]!.bid?.summary).toBe("");
   });
 
   it("links the converted pre-spec to its notice", async () => {

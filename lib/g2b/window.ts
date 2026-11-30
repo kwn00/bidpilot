@@ -91,3 +91,40 @@ export function trackWindows(track: Track, now: Date, hours = DEFAULT_LOOKBACK_H
 export function windowParams(w: Pick<QueryWindow, "inqryDiv" | "bgn" | "end">): { inqryDiv: string; inqryBgnDt: string; inqryEndDt: string } {
   return { inqryDiv: w.inqryDiv, inqryBgnDt: w.bgn, inqryEndDt: w.end };
 }
+
+// ---- business hours -----------------------------------------------------------------
+
+/**
+ * Korean public holidays that fall on a weekday (KST, YYYY-MM-DD), including
+ * substitute holidays and election days. Best effort, used only to decide
+ * whether "no notices registered" is suspicious; extend it each year.
+ */
+export const KR_WEEKDAY_HOLIDAYS: ReadonlySet<string> = new Set([
+  // 2026
+  "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-03-02", "2026-05-05", "2026-05-25",
+  "2026-06-03", "2026-08-17", "2026-09-24", "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25",
+  // 2027
+  "2027-01-01", "2027-02-05", "2027-02-08", "2027-03-01", "2027-05-05", "2027-05-13", "2027-08-16",
+  "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11", "2027-12-27",
+]);
+
+/** 나라장터 notices are registered mostly 09:00–18:00 KST on business days. */
+const BUSINESS_START_HOUR = 9;
+const BUSINESS_END_HOUR = 18;
+
+/** Minutes of [from, to] that fall within 09:00–18:00 KST on a weekday that is not a public holiday. */
+export function businessMinutesBetween(from: Date, to: Date, holidays: ReadonlySet<string> = KR_WEEKDAY_HOLIDAYS): number {
+  if (!(from.getTime() < to.getTime())) return 0;
+  let minutes = 0;
+  for (let day = kstDayNumber(from); day <= kstDayNumber(to); day++) {
+    const start = kstDayStart(day, BUSINESS_START_HOUR);
+    const p = kstParts(start);
+    if (p.weekday === 0 || p.weekday === 6) continue;
+    const iso = `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+    if (holidays.has(iso)) continue;
+    const end = kstDayStart(day, BUSINESS_END_HOUR);
+    const overlap = Math.min(end.getTime(), to.getTime()) - Math.max(start.getTime(), from.getTime());
+    if (overlap > 0) minutes += overlap / MINUTE;
+  }
+  return Math.floor(minutes);
+}

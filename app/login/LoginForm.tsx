@@ -9,7 +9,8 @@ import styles from "./login.module.css";
 // server action); with it, shows the pending state and moves focus to the
 // result: the "보냈어요" panel, or the email field with its error.
 
-export function LoginForm({ next, initialError }: { next: string; initialError?: string }) {
+/** `inviteOnly`: BIDPILOT_SIGNUPS=closed, so only addresses with an account get a link. */
+export function LoginForm({ next, initialError, inviteOnly = false }: { next: string; initialError?: string; inviteOnly?: boolean }) {
   const initial: LoginState = initialError
     ? { status: "error", email: "", error: initialError }
     : { status: "idle", email: "" };
@@ -30,12 +31,25 @@ export function LoginForm({ next, initialError }: { next: string; initialError?:
           <MailCheck aria-hidden="true" size={22} /> 메일을 보냈어요
         </h2>
         <p role="status">
-          <span className={styles.address}>{shown.email}</span> 주소로 로그인 링크를 보냈어요. 메일의 링크를 누르면 바로 로그인돼요.
+          {inviteOnly ? (
+            <>
+              <span className={styles.address}>{shown.email}</span> 주소가 초대받은 주소라면 로그인 링크를 보냈어요. 메일의 링크를 누르면 바로
+              로그인돼요.
+            </>
+          ) : (
+            <>
+              <span className={styles.address}>{shown.email}</span> 주소로 로그인 링크를 보냈어요. 메일의 링크를 누르면 바로 로그인돼요.
+            </>
+          )}
         </p>
         <ul className={styles.notes}>
           <li>링크는 이 브라우저에서 열어 주세요. 다른 기기나 브라우저에서 열면 로그인되지 않을 수 있어요.</li>
           <li>링크는 한 번만 쓸 수 있고, 보낸 뒤 1시간이 지나면 만료돼요.</li>
-          <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요.</li>
+          {inviteOnly ? (
+            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 그래도 없다면 아직 초대받지 않은 주소일 수 있으니 관리자에게 초대를 요청해 주세요.</li>
+          ) : (
+            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요.</li>
+          )}
         </ul>
         <button
           type="button"
@@ -80,7 +94,9 @@ export function LoginForm({ next, initialError }: { next: string; initialError?:
           aria-describedby={error ? "login-email-error login-email-hint" : "login-email-hint"}
         />
         <p id="login-email-hint" className="field__hint">
-          이 주소로 로그인 링크를 보냅니다. 비밀번호는 필요하지 않습니다.
+          {inviteOnly
+            ? "초대받은 이메일 주소로만 로그인할 수 있습니다. 이 주소로 로그인 링크를 보내며, 비밀번호는 필요하지 않습니다."
+            : "이 주소로 로그인 링크를 보냅니다. 비밀번호는 필요하지 않습니다."}
         </p>
       </div>
       {error && (

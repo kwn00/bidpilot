@@ -54,6 +54,14 @@ export class G2bRangeError extends G2bError {
   }
 }
 
+/** The run's time budget ran out before (or while) this request could be made. Not retried. */
+export class G2bDeadlineError extends G2bError {
+  constructor(message = "수집 실행 시간 예산 초과") {
+    super("timeout", message, { retryable: false });
+    this.name = "G2bDeadlineError";
+  }
+}
+
 /** 22: the daily traffic limit of this operation is used up. Retrying today does not help. */
 export class G2bQuotaError extends G2bError {
   constructor(message: string, code = "22") {

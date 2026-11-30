@@ -10,7 +10,8 @@ export const metadata: Metadata = { title: "사전규격" };
 export default async function PrespecsPage() {
   const ds = await getDataSource();
   const all = await ds.listPrespecs();
-  const now = Date.now();
+  const nowIso = new Date().toISOString();
+  const now = Date.parse(nowIso);
   const byOpinionClose = (a: { opinionCloseAt: string }, b: { opinionCloseAt: string }) =>
     Date.parse(a.opinionCloseAt) - Date.parse(b.opinionCloseAt);
   const waiting = all.filter((p) => p.linkedBidIds.length === 0);
@@ -35,7 +36,7 @@ export default async function PrespecsPage() {
         <ul className="grid-list">
           {active.map((p) => (
             <li key={p.id}>
-              <PrespecItem p={p} />
+              <PrespecItem p={p} now={nowIso} />
             </li>
           ))}
         </ul>
@@ -52,7 +53,7 @@ export default async function PrespecsPage() {
           <ul className="grid-list">
             {closed.map((p) => (
               <li key={p.id}>
-                <PrespecItem p={p} />
+                <PrespecItem p={p} now={nowIso} />
               </li>
             ))}
           </ul>
@@ -65,7 +66,7 @@ export default async function PrespecsPage() {
           <ul className="grid-list">
             {done.map((p) => (
               <li key={p.id}>
-                <PrespecItem p={p} />
+                <PrespecItem p={p} now={nowIso} />
               </li>
             ))}
           </ul>

@@ -12,25 +12,47 @@ import "server-only";
 // per-notice fallbacks for notices the range did not cover, and (v1.3 only)
 // the 첨부파일 operation for new notices without attachment URLs.
 //
-// Budget per run, at numOfRows 999 (spec.ts PAGE_SIZE):
+// Order, so that a slow API never loses the notice list:
+//   1. both notice lists (required)
+//   2. first write: every SW notice, and every notice already stored, as the
+//      lists describe them (stored API requirement items are carried over)
+//   3. optional lookups (면허 / 지역 ranges, per-notice fallbacks, 첨부), each
+//      started only inside the soft budget (`budgetMs`, default 200 s)
+//   4. second write with what the lookups found (stored rows are read again
+//      first, so an extraction that finished meanwhile is merged, not lost)
+//   5. 사전규격, links, and once per KST day prune_closed_raw(90)
+// Every API request also stops at the hard deadline (`deadlineMs`, default
+// 240 s): none is sent after it and one in flight is aborted, so the run rows
+// are closed well before the 300 s function limit. Rows a killed run left
+// "running" are closed as errors by the next run (lib/jobs/runs.ts).
+//
+// Which notices are written: SW ones (normalize.ts classifySw) and every
+// notice already in the database, whatever this run could classify; a 1468
+// licence can be the only SW signal, and it is unknown while 면허제한 is not read.
+//
+// Budget per run, at numOfRows 999 (spec.ts PAGE_SIZE), per operation:
 //   공고 목록       2 tracks × ⌈~1,500 / 999⌉ ≈ 4 requests
 //   면허제한 (range) ~6,000–9,000 rows of every 업무구분 ≈ 7–10
 //   지역 (range)    ~3,000–5,000 rows ≈ 4–6
-//   per-notice      ≤ PER_NOTICE_LOOKUP_CAP (40) per operation, usually 0–10
-//   첨부 (v1.3)     ≤ 40, only for new notices without URLs
+//   per-notice      ≤ PER_NOTICE_LOOKUP_CAP (40) per operation: new SW notices first,
+//                   then stored open notices never looked up, then notices whose
+//                   title does not rule SW out (면허제한 only)
+//   첨부 (v1.3)     ≤ 40, only for notices without URLs
 //   사전규격        2 tracks × 1 ≈ 2
-//   ≈ 20–30 requests per run; 4 runs a day ≈ 100–150 per day across
-//   operations, far below 1,000 per operation per day. If the API only takes
-//   100 rows per page, list calls are capped at ELIGIBILITY_MAX_PAGES (60)
-//   pages: ≤ 240 per operation per day. Time: well under a minute normally;
-//   optional steps stop starting after `budgetMs` (default 200 s) so the
-//   300 s function limit is never reached.
+// ≈ 50 per operation per run at most; 4 runs a day ≤ 200 per operation, far
+// below 1,000 per operation per day. If the API only takes 100 rows per page,
+// a range call is capped at ELIGIBILITY_MAX_PAGES (60): ≤ 100 per operation
+// per run, ≤ 400 per day. Each request may be retried twice on transient errors.
 
 import { adminConfigured, createAdminClient, type AdminClient } from "../supabase/admin";
 import type { Attachment } from "../domain/types";
+import { isoLocal, kstParts } from "../domain/format";
+import { parseRequirements } from "../db/mappers";
 import type { CollectionRunUpdate } from "../db/types";
+import { isMissingFunction, isMissingRelation, logOnce } from "../jobs/pg";
+import { expireStaleRuns, updateRun } from "../jobs/runs";
 import { createG2bClient, type G2bClient, type QueryParams } from "./client";
-import { G2bError, G2bKeyError, G2bQuotaError, redactSecret, type G2bItem } from "./envelope";
+import { G2bDeadlineError, G2bError, G2bKeyError, G2bQuotaError, redactSecret, type G2bItem } from "./envelope";
 import { mergeBid, mergeLinks, EXISTING_BID_COLUMNS, type ExistingBid, type MergeDecision } from "./merge";
 import { attachmentsFromRows, field, groupByNotice, noticeKey, normalizeBid, parseKst, type BidWrite, type NoticeFacts, type NormalizedBid } from "./normalize";
 import { normalizePrespec, type NormalizedPrespec, type PrespecWrite } from "./prespec";
@@ -46,7 +68,7 @@ import {
   RANGE_INQRY_DIV,
   type ServiceSpec,
 } from "./spec";
-import { DEFAULT_LOOKBACK_HOURS, trackWindows, windowParams, type QueryWindow, type Track } from "./window";
+import { businessMinutesBetween, DEFAULT_LOOKBACK_HOURS, trackWindows, windowParams, type QueryWindow, type Track } from "./window";
 
 export interface CollectOptions {
   now?: Date;
@@ -56,8 +78,10 @@ export interface CollectOptions {
   force?: boolean;
   /** Fetch and normalize only: no database reads or writes. */
   dryRun?: boolean;
-  /** After this many ms, optional steps (fallbacks, 첨부, 사전규격, links) are skipped. Default 200 s. */
+  /** After this many ms, optional steps (lookups, fallbacks, 첨부, 사전규격, links) are not started. Default 200 s. */
   budgetMs?: number;
+  /** After this many ms no API request is sent and one in flight is aborted. Default 240 s. */
+  deadlineMs?: number;
   includePrespecs?: boolean;
   /** Injected for tests and scripts. */
   client?: G2bClient;
@@ -65,7 +89,7 @@ export interface CollectOptions {
   log?: (line: string) => void;
 }
 
-export type StepStatus = "ok" | "error" | "skipped";
+export type StepStatus = "ok" | "warning" | "error" | "skipped";
 
 export interface StepSummary {
   name: string;
@@ -85,7 +109,11 @@ export interface StepSummary {
 export type LookupMode = "range" | "range+per-notice" | "per-notice" | "failed" | "skipped";
 
 export interface CollectSummary {
-  status: "ok" | "partial" | "error" | "skipped";
+  /**
+   * warning: the notice lists answered but look wrong (no notice registered over
+   * weekday business hours). The scheduled route fails the execution for it.
+   */
+  status: "ok" | "partial" | "warning" | "error" | "skipped";
   reason?: string;
   dryRun: boolean;
   startedAt: string;
@@ -95,6 +123,8 @@ export interface CollectSummary {
   steps: StepSummary[];
   lookups: { license: LookupMode; region: LookupMode; attachments: LookupMode };
   linkedPrespecs: number;
+  /** Rows prune_closed_raw() cleared, or null when it did not run in this run. */
+  pruned: number | null;
   requests: { total: number; byOperation: { [operation: string]: number } };
   /** A few normalized rows, in dry runs only. */
   sample?: { id: string; title: string; agency: string; method: string; localGov: boolean; requirements: unknown; attachments: number }[];
@@ -105,6 +135,15 @@ export const RECENT_RUN_MINUTES = 20;
 /** Extra lookback for the 면허제한 / 지역 ranges, so rows registered before 게시 are included. */
 export const ELIGIBILITY_MARGIN_HOURS = 24;
 export const ELIGIBILITY_MAX_PAGES = 60;
+export const DEFAULT_BUDGET_MS = 200_000;
+export const DEFAULT_DEADLINE_MS = 240_000;
+/** A registered track with no rows over at least this much weekday business time is a warning. */
+export const ZERO_NOTICE_MIN_BUSINESS_MINUTES = 180;
+export const ZERO_NOTICE_WARNING = "평일인데 등록 공고가 0건: API 조건 확인 필요";
+/** prune_closed_raw(p_days): raw payloads of notices closed longer ago than this are cleared. */
+export const PRUNE_AFTER_DAYS = 90;
+/** The first collect run at or after this KST hour prunes, once per KST day. */
+export const PRUNE_FROM_KST_HOUR = 7;
 const DB_CHUNK = 100;
 
 const errorText = (err: unknown, secret: string): string =>
@@ -134,6 +173,21 @@ async function mapLimit<T, R>(list: readonly T[], limit: number, fn: (item: T) =
   await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
   return out;
 }
+
+/** The client with every request bounded by `deadline` (epoch ms), also for injected clients. */
+function withDeadline(client: G2bClient, deadline: number): G2bClient {
+  return {
+    list(service, operation, params, options) {
+      if (Date.now() >= deadline) return Promise.reject(new G2bDeadlineError());
+      return client.list(service, operation, params, { ...options, deadline: Math.min(deadline, options?.deadline ?? Number.POSITIVE_INFINITY) });
+    },
+    variantOf: (service) => client.variantOf(service),
+    stats: () => client.stats(),
+  };
+}
+
+/** Errors after which no further per-notice request of the same kind is worth sending in this run. */
+const stopsLookups = (err: unknown) => err instanceof G2bQuotaError || err instanceof G2bKeyError || err instanceof G2bDeadlineError;
 
 // ---- API lookups -----------------------------------------------------------------------
 
@@ -167,6 +221,8 @@ interface Lookup {
   warning?: string;
 }
 
+const emptyLookup = (): Lookup => ({ rows: new Map(), covered: new Set(), mode: "skipped" });
+
 /** True for a notice posted inside [from, to]: a range of rows registered in [from − margin, to] covers it. */
 function postedWithin(item: G2bItem, from: Date, to: Date): boolean {
   const iso = parseKst(field(item, BID_FIELDS.postedAt));
@@ -175,9 +231,8 @@ function postedWithin(item: G2bItem, from: Date, to: Date): boolean {
 }
 
 /**
- * 면허제한 or 지역 rows for the notices in `items`: one date-range query
- * (covers notices posted inside the notice window), then per-notice queries
- * for up to PER_NOTICE_LOOKUP_CAP of `needPerNotice` keys the range missed.
+ * 면허제한 or 지역 rows for the notices in `items` from one date-range query:
+ * covers notices posted inside the notice window (and any notice it has rows for).
  */
 async function eligibilityLookup(
   client: G2bClient,
@@ -213,20 +268,26 @@ async function eligibilityLookup(
   return { rows, covered, mode, warning };
 }
 
-/** Per-notice lookups for keys not covered yet. Stops on a quota or key error. */
+/**
+ * Per-notice lookups for up to PER_NOTICE_LOOKUP_CAP of `keys` (in order) not
+ * covered yet. Stops on a quota, key or deadline error, or when `stop()` says so.
+ */
 async function perNoticeLookup(
   client: G2bClient,
   operation: string,
   keys: string[],
   lookup: Lookup,
   secret: string,
+  stopEarly: () => boolean,
 ): Promise<void> {
   const todo = keys.filter((k) => !lookup.covered.has(k)).slice(0, PER_NOTICE_LOOKUP_CAP);
   if (todo.length === 0) return;
   let stop = false;
   let failures = 0;
+  let tried = 0;
   await mapLimit(todo, 4, async (k) => {
-    if (stop) return;
+    if (stop || stopEarly()) return;
+    tried++;
     const [no, ord] = splitKey(k);
     try {
       const r = await client.list(BID_SERVICE, operation, { inqryDiv: INQRY_DIV.byNumber, bidNtceNo: no, bidNtceOrd: ord }, { maxPages: 2 });
@@ -235,17 +296,32 @@ async function perNoticeLookup(
       lookup.covered.add(k);
     } catch (err) {
       failures++;
-      if (err instanceof G2bQuotaError || err instanceof G2bKeyError) stop = true;
+      if (stopsLookups(err)) stop = true;
       lookup.warning ??= `${operation} 개별 조회 실패: ${errorText(err, secret)}`;
     }
   });
+  if (tried === 0) return;
   lookup.mode = lookup.mode === "range" ? "range+per-notice" : "per-notice";
-  if (failures === todo.length) lookup.mode = "failed";
+  if (failures === tried) lookup.mode = "failed";
 }
 
 function splitKey(key: string): [string, string] {
   const i = key.lastIndexOf("-");
   return [key.slice(0, i), key.slice(i + 1)];
+}
+
+/** Ids in order, first occurrence kept. */
+function uniqueIds(...lists: NormalizedBid[][]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const n of list) {
+      if (seen.has(n.row.id)) continue;
+      seen.add(n.row.id);
+      out.push(n.row.id);
+    }
+  }
+  return out;
 }
 
 // ---- database -------------------------------------------------------------------------
@@ -274,7 +350,7 @@ async function startRun(db: AdminClient | null, step: StepSummary, from: Date, t
   return data.id;
 }
 
-async function finishRun(db: AdminClient | null, id: number | null, step: StepSummary): Promise<void> {
+async function finishRun(db: AdminClient | null, id: number | null, step: StepSummary, log: (line: string) => void): Promise<void> {
   if (!db || id === null) return;
   const note = step.error ?? (step.warnings.length ? `경고: ${step.warnings.join(" / ")}` : null);
   const update: CollectionRunUpdate = {
@@ -282,11 +358,10 @@ async function finishRun(db: AdminClient | null, id: number | null, step: StepSu
     fetched: step.fetched,
     kept: step.kept,
     upserted: step.upserted,
-    status: step.status === "error" ? "error" : "ok",
+    status: step.status === "error" ? "error" : step.status === "warning" ? "warning" : "ok",
     error: note ? note.slice(0, 1000) : null,
   };
-  const { error } = await db.from("collection_runs").update(update).eq("id", id);
-  if (error) console.error(`[collect] collection_runs 갱신 실패: ${error.message}`);
+  await updateRun(db, id, update, log);
 }
 
 async function readExistingBids(db: AdminClient, ids: string[]): Promise<Map<string, ExistingBid>> {
@@ -342,6 +417,41 @@ async function bidIdsByNo(db: AdminClient, nos: string[]): Promise<Map<string, s
   return out;
 }
 
+/**
+ * prune_closed_raw(PRUNE_AFTER_DAYS), at most once per KST day: the first run
+ * at or after PRUNE_FROM_KST_HOUR claims (job "prune-raw", the KST date) in
+ * job_claims. Returns the rows cleared, or null when it did not run. Never
+ * throws; a database without 0004 is logged once.
+ */
+export async function pruneOncePerDay(db: AdminClient, now: Date, log: (line: string) => void): Promise<number | null> {
+  if (kstParts(now).hours < PRUNE_FROM_KST_HOUR) return null;
+  const hint = "apply supabase/migrations/0004_feed_jobs_limits.sql";
+  try {
+    const claim = await db
+      .from("job_claims")
+      .upsert({ job: "prune-raw", execution_id: isoLocal(now), schedule_name: null }, { onConflict: "job,execution_id", ignoreDuplicates: true })
+      .select("job");
+    if (claim.error) {
+      if (isMissingRelation(claim.error)) logOnce("prune-claims-missing", `[collect] prune skipped: job_claims not found (${hint})`, log);
+      else log(`[collect] prune skipped: ${claim.error.message}`);
+      return null;
+    }
+    if (!claim.data || claim.data.length === 0) return null; // already done today
+    const { data, error } = await db.rpc("prune_closed_raw", { p_days: PRUNE_AFTER_DAYS });
+    if (error) {
+      if (isMissingFunction(error)) logOnce("prune-function-missing", `[collect] prune skipped: prune_closed_raw() not found (${hint})`, log);
+      else log(`[collect] prune_closed_raw failed: ${error.message}`);
+      return null;
+    }
+    const n = typeof data === "number" ? data : 0;
+    log(`[collect] prune_closed_raw(${PRUNE_AFTER_DAYS}): ${n} row(s) cleared`);
+    return n;
+  } catch (err) {
+    log(`[collect] prune failed: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
 // ---- the run ---------------------------------------------------------------------------
 
 /** De-duplicate by id, keeping the item with the latest 변경일시. */
@@ -354,20 +464,26 @@ function dedupe(list: NormalizedBid[]): NormalizedBid[] {
   return [...byId.values()];
 }
 
+/** No run has read this stored notice's 면허제한 yet (raw.licenseLimit is null). */
+const licenseUnread = (e: ExistingBid | undefined) => e !== undefined && e.license_rows === null;
+/** The stored notice has no API region item (참가가능지역 never read, no 참가제한지역 on the list). */
+const regionUnread = (e: ExistingBid | undefined) => e !== undefined && !parseRequirements(e.requirements).some((r) => r.id === "region" && r.source.kind === "api");
+
 export async function runCollect(options: CollectOptions = {}): Promise<CollectSummary> {
   const startedMs = Date.now();
   const now = options.now ?? new Date();
   const hours = options.hours ?? DEFAULT_LOOKBACK_HOURS;
   const log = options.log ?? ((line: string) => console.log(line));
-  const budgetMs = options.budgetMs ?? 200_000;
-  const overBudget = () => Date.now() - startedMs > budgetMs;
+  const budgetMs = options.budgetMs ?? DEFAULT_BUDGET_MS;
+  const deadline = startedMs + (options.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  const overBudget = () => Date.now() - startedMs > budgetMs || Date.now() >= deadline;
   const dryRun = Boolean(options.dryRun);
   const secret = process.env.DATA_GO_KR_SERVICE_KEY ?? "";
 
   if (!options.client && !secret.trim()) throw new Error("DATA_GO_KR_SERVICE_KEY가 설정되지 않았습니다");
   const db = dryRun ? null : (options.db ?? (adminConfigured() ? createAdminClient() : null));
   if (!dryRun && !db) throw new Error("NEXT_PUBLIC_SUPABASE_URL과 SUPABASE_SECRET_KEY가 설정되지 않았습니다");
-  const client = options.client ?? createG2bClient({ serviceKey: secret, log });
+  const client = withDeadline(options.client ?? createG2bClient({ serviceKey: secret, log }), deadline);
 
   const base = {
     dryRun,
@@ -375,6 +491,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     variants: { bids: null as string | null, prespecs: null as string | null },
     lookups: { license: "skipped" as LookupMode, region: "skipped" as LookupMode, attachments: "skipped" as LookupMode },
     linkedPrespecs: 0,
+    pruned: null as number | null,
   };
   const finish = (status: CollectSummary["status"], steps: StepSummary[], extra: Partial<CollectSummary> = {}): CollectSummary => ({
     ...base,
@@ -390,6 +507,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     ...extra,
   });
 
+  if (db) await expireStaleRuns(db, "collect", log);
   if (db && !options.force && (await recentRun(db))) {
     log(`[collect] skipped: another collect run started in the last ${RECENT_RUN_MINUTES} minutes`);
     return finish("skipped", [], { reason: `최근 ${RECENT_RUN_MINUTES}분 안에 시작한 수집이 있어 건너뜀` });
@@ -416,14 +534,14 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
   };
   const end = async (id: number | null, step: StepSummary) => {
     if (id !== null) open.delete(id);
-    await finishRun(db, id, step);
+    await finishRun(db, id, step, log);
   };
 
   const runIds: { [K in Track]: number | null } = { registered: null, changed: null };
   try {
     for (const t of tracks) runIds[t] = await begin(steps[t], noticeWindow.from, noticeWindow.to);
 
-    // 1. 공고 목록, both tracks.
+    // 1. 공고 목록, both tracks (required; bounded by the deadline only).
     const lists: { [K in Track]: ListFetch } = {
       registered: await fetchWindows(client, BID_SERVICE, OPS.bidListServc, windows.registered),
       changed: { items: [], truncated: false, error: null },
@@ -438,17 +556,19 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
         log(`[collect] ${steps[t].name}: ${steps[t].error}`);
       }
     }
+    // Hundreds of 용역 notices are registered every business day: none at all means the query is wrong.
+    if (steps.registered.status === "ok" && lists.registered.items.length === 0) {
+      const minutes = businessMinutesBetween(noticeWindow.from, noticeWindow.to);
+      if (minutes >= ZERO_NOTICE_MIN_BUSINESS_MINUTES) {
+        steps.registered.status = "warning";
+        steps.registered.warnings.push(ZERO_NOTICE_WARNING);
+        log(`[collect] bids-registered: ${ZERO_NOTICE_WARNING} (${Math.round(minutes / 60)} business hours in the window)`);
+      }
+    }
     const allItems = [...lists.registered.items, ...lists.changed.items];
 
-    // 2. 면허제한 and 참가가능지역, shared by both tracks.
-    const emptyLookup = (): Lookup => ({ rows: new Map(), covered: new Set(), mode: "skipped" });
     let license = emptyLookup();
     let region = emptyLookup();
-    if (allItems.length > 0) {
-      license = await eligibilityLookup(client, OPS.bidLicenseLimit, rangeWindows, noticeWindow, allItems, log, secret);
-      region = await eligibilityLookup(client, OPS.bidRegion, rangeWindows, noticeWindow, allItems, log, secret);
-    }
-
     const factsFor = (key: string, extra?: Attachment[]): NoticeFacts => ({
       licenseRows: license.rows.get(key),
       licenseCovered: license.covered.has(key),
@@ -456,42 +576,86 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       regionCovered: region.covered.has(key),
       extraAttachments: extra,
     });
-    const normalizeAll = (items: G2bItem[], extras?: Map<string, Attachment[]>) =>
-      dedupe(
+    // updated_at is the wall-clock time of each write, so the second write of a notice
+    // never carries the same updated_at as the first (lib/extract/job.ts writes conditionally on it).
+    const normalizeAll = (items: G2bItem[], extras?: Map<string, Attachment[]>) => {
+      const writtenAt = new Date();
+      return dedupe(
         items
           .map((it) => {
             const k = noticeKey(it);
-            return k ? normalizeBid(it, factsFor(k, extras?.get(k)), now) : null;
+            return k ? normalizeBid(it, factsFor(k, extras?.get(k)), writtenAt) : null;
           })
           .filter((n): n is NormalizedBid => n !== null),
       );
+    };
 
-    // 3. Which kept notices still need per-notice lookups: new ones the range did not cover.
-    const kept = normalizeAll(allItems).filter((n) => n.sw.isSw);
-    const checked = new Set(kept.map((n) => n.row.id));
-    const existing = db ? await readExistingBids(db, [...checked]) : new Map<string, ExistingBid>();
-    const isNew = (id: string) => !existing.has(id);
-    const byUrgency = (a: NormalizedBid, b: NormalizedBid) => (a.row.close_at ?? "9").localeCompare(b.row.close_at ?? "9");
-    const needs = kept.filter((n) => isNew(n.row.id)).sort(byUrgency).map((n) => n.row.id);
-    if (!overBudget()) {
-      await perNoticeLookup(client, OPS.bidLicenseLimit, needs, license, secret);
-      await perNoticeLookup(client, OPS.bidRegion, needs, region, secret);
+    // 2. Stored rows for every listed notice, and the first write: the lists as they are.
+    const listed = normalizeAll(allItems);
+    const existing = db ? await readExistingBids(db, listed.map((n) => n.row.id)) : new Map<string, ExistingBid>();
+    const isStored = (id: string) => existing.has(id);
+    const keep = (n: NormalizedBid) => n.sw.isSw || isStored(n.row.id);
+    if (db) {
+      // Nothing was looked up yet, so no API item counts as read: a list-derived region
+      // (참가제한지역명) must not look like a change against the stored 참가가능지역 item.
+      const first = listed.filter(keep).map((n) => ({ ...n, covered: { license: false, region: false } }));
+      try {
+        if (first.length) await upsertBids(db, first.map((n) => mergeBid(existing.get(n.row.id) ?? null, n).row));
+      } catch (err) {
+        const w = `목록 1차 저장 실패: ${errorText(err, secret)}`;
+        log(`[collect] ${w}`);
+        for (const t of tracks) steps[t].warnings.push(w);
+      }
     }
 
-    // 4. 첨부파일 (v1.3 only): new notices whose list item has no attachment URLs.
+    // 3. 면허제한 and 참가가능지역, shared by both tracks (optional).
+    if (allItems.length > 0) {
+      if (overBudget()) {
+        for (const t of tracks) steps[t].warnings.push("시간 예산을 넘어 면허제한·참가지역 조회를 건너뜀");
+      } else {
+        license = await eligibilityLookup(client, OPS.bidLicenseLimit, rangeWindows, noticeWindow, allItems, log, secret);
+        if (!overBudget()) region = await eligibilityLookup(client, OPS.bidRegion, rangeWindows, noticeWindow, allItems, log, secret);
+      }
+    }
+
+    // Per-notice fallbacks for what the ranges missed, most urgent first within each group:
+    //   new SW notices, then stored open notices never looked up, then (면허제한 only)
+    //   new notices whose title does not rule SW out, since 1468 alone makes them SW.
+    const byUrgency = (a: NormalizedBid, b: NormalizedBid) => (a.row.close_at ?? "9").localeCompare(b.row.close_at ?? "9");
+    const stillOpen = (n: NormalizedBid) => !n.row.close_at || Date.parse(n.row.close_at) > now.getTime();
+    const urgent = (list: NormalizedBid[]) => [...list].sort(byUrgency);
+    if (allItems.length > 0 && !overBudget()) {
+      const ranged = normalizeAll(allItems);
+      const newSw = ranged.filter((n) => n.sw.isSw && !isStored(n.row.id));
+      const storedOpen = ranged.filter((n) => isStored(n.row.id) && stillOpen(n));
+      const maybeSw = ranged.filter((n) => !n.sw.isSw && !isStored(n.row.id) && n.sw.ambiguous && stillOpen(n));
+      const licenseKeys = uniqueIds(urgent(newSw), urgent(storedOpen.filter((n) => licenseUnread(existing.get(n.row.id)))), urgent(maybeSw));
+      await perNoticeLookup(client, OPS.bidLicenseLimit, licenseKeys, license, secret, overBudget);
+      if (!overBudget()) {
+        const afterLicense = normalizeAll(allItems); // some "maybe" notices are SW now
+        const regionKeys = uniqueIds(
+          urgent(afterLicense.filter((n) => n.sw.isSw && !isStored(n.row.id))),
+          urgent(storedOpen.filter((n) => regionUnread(existing.get(n.row.id)))),
+        );
+        await perNoticeLookup(client, OPS.bidRegion, regionKeys, region, secret, overBudget);
+      }
+    }
+
+    // 4. 첨부파일 (v1.3 only): kept notices whose list item has no attachment URLs.
     const extras = new Map<string, Attachment[]>();
     const attachmentMode = await (async (): Promise<LookupMode> => {
       const variant = client.variantOf(BID_SERVICE);
       if (!variant || !ATTACHMENT_OP_VARIANTS.includes(variant)) return "skipped";
-      const missing = kept
-        .filter((n) => isEmptyJsonArray(n.row.attachments) && (isNew(n.row.id) || isEmptyJsonArray(existing.get(n.row.id)?.attachments)))
+      const missing = normalizeAll(allItems)
+        .filter(keep)
+        .filter((n) => isEmptyJsonArray(n.row.attachments) && (!isStored(n.row.id) || isEmptyJsonArray(existing.get(n.row.id)?.attachments)))
         .sort(byUrgency)
         .slice(0, PER_NOTICE_LOOKUP_CAP);
       if (missing.length === 0 || overBudget()) return "skipped";
       let ok = 0;
       let stop = false;
       await mapLimit(missing, 4, async (n) => {
-        if (stop) return;
+        if (stop || overBudget()) return;
         try {
           const params: QueryParams = { inqryDiv: INQRY_DIV.byNumber, bidNtceNo: n.row.bid_no, bidNtceOrd: n.row.bid_ord };
           const r = await client.list(BID_SERVICE, OPS.bidAttachments, params, { maxPages: 2 });
@@ -501,7 +665,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
           if (files.length) extras.set(n.row.id, files);
           ok++;
         } catch (err) {
-          if (err instanceof G2bQuotaError || err instanceof G2bKeyError || (err instanceof G2bError && err.kind === "noService")) stop = true;
+          if (stopsLookups(err) || (err instanceof G2bError && err.kind === "noService")) stop = true;
         }
       });
       return ok > 0 ? "per-notice" : "failed";
@@ -512,7 +676,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       for (const w of [license.warning, region.warning]) if (w) steps[t].warnings.push(w);
     }
 
-    // 5. Normalize again with everything looked up, merge with stored rows, write per track.
+    // 5. Normalize again with everything looked up, merge with the stored rows as they are now, write per track.
     const written = new Set<string>();
     const sample: NonNullable<CollectSummary["sample"]> = [];
     const allKept: NormalizedBid[] = [];
@@ -523,18 +687,14 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
         continue;
       }
       try {
-        const keptHere = normalizeAll(lists[t].items, extras).filter((n) => n.sw.isSw);
+        const keptHere = normalizeAll(lists[t].items, extras).filter(keep);
         step.kept = keptHere.length;
         allKept.push(...keptHere);
         const todo = keptHere.filter((n) => !written.has(n.row.id));
-        // Rows that became SW only after the per-notice lookups were not read yet.
-        const unread = todo.map((n) => n.row.id).filter((id) => !checked.has(id));
-        if (db && unread.length) {
-          for (const [id, row] of await readExistingBids(db, unread)) existing.set(id, row);
-          for (const id of unread) checked.add(id);
-        }
-        const merged: { row: BidWrite; decision: MergeDecision }[] = todo.map((n) => mergeBid(existing.get(n.row.id) ?? null, n));
-        step.inserted = merged.filter((m) => m.decision === "insert").length;
+        // Read again: the first write, or an extraction that finished meanwhile, changed these rows.
+        const current = db && todo.length ? await readExistingBids(db, todo.map((n) => n.row.id)) : new Map<string, ExistingBid>();
+        const merged: { row: BidWrite; decision: MergeDecision }[] = todo.map((n) => mergeBid(current.get(n.row.id) ?? null, n));
+        step.inserted = todo.filter((n) => !isStored(n.row.id)).length;
         step.preserved = merged.filter((m) => m.decision === "preserve").length;
         if (db) step.upserted = await upsertBids(db, merged.map((m) => m.row));
         for (const m of merged) written.add(m.row.id);
@@ -613,10 +773,14 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       }
     }
 
+    // 8. Retention, once per KST day.
+    if (db && Date.now() < deadline) base.pruned = await pruneOncePerDay(db, now, log);
+
     const bidSteps = [steps.registered, steps.changed];
     const anyError = allSteps.some((s) => s.status === "error");
     const allBidsFailed = bidSteps.every((s) => s.status === "error");
-    const status: CollectSummary["status"] = allBidsFailed ? "error" : anyError ? "partial" : "ok";
+    const anyWarning = bidSteps.some((s) => s.status === "warning");
+    const status: CollectSummary["status"] = allBidsFailed ? "error" : anyWarning ? "warning" : anyError ? "partial" : "ok";
     const summary = finish(status, allSteps, { linkedPrespecs: linked, ...(dryRun ? { sample } : {}) });
     log(`[collect] ${describeSummary(summary)}`);
     return summary;
@@ -625,7 +789,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     for (const [id, step] of open) {
       step.status = "error";
       step.error = message;
-      await finishRun(db, id, step);
+      await finishRun(db, id, step, log);
     }
     throw err;
   }
@@ -665,9 +829,12 @@ export function describeSummary(s: CollectSummary): string {
   const steps = s.steps
     .map((st) => `${st.name} ${st.status} ${st.fetched}/${st.kept}/${st.upserted}${st.truncated ? " truncated" : ""}`)
     .join("; ");
+  const warning = s.steps.flatMap((st) => (st.status === "warning" ? st.warnings : []))[0];
   return (
     `${s.status}${s.dryRun ? " (dry run)" : ""} in ${Math.round(s.durationMs / 1000)}s — ${steps} (fetched/kept/upserted)` +
     ` — 면허 ${s.lookups.license}, 지역 ${s.lookups.region}, 첨부 ${s.lookups.attachments}` +
-    ` — api ${s.variants.bids ?? "-"}/${s.variants.prespecs ?? "-"}, ${s.requests.total} requests, links ${s.linkedPrespecs}`
+    ` — api ${s.variants.bids ?? "-"}/${s.variants.prespecs ?? "-"}, ${s.requests.total} requests, links ${s.linkedPrespecs}` +
+    (s.pruned !== null ? `, pruned ${s.pruned}` : "") +
+    (warning ? ` — ${warning}` : "")
   );
 }

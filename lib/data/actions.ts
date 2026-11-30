@@ -2,12 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 import { isAuthSessionMissingError } from "@supabase/supabase-js";
+import { unstable_rethrow } from "next/navigation";
 import { toJson } from "../db/mappers";
 import { isBidId } from "../domain/ids";
 import type { Profile } from "../domain/types";
+import { isDemoBidId } from "../demo";
 import { createClient, type ServerClient } from "../supabase/server";
 import { parseProfileInput } from "./profile-schema";
-import type { SaveProfileResult, ToggleWatchResult } from "./source";
+import { uniqueIds } from "./open-bids";
+import { WATCH_LOOKUP_MAX, type LoadWatchedResult, type SaveProfileResult, type ToggleWatchResult } from "./source";
 
 // Server actions the workspace calls (components/workspace.tsx). Each one
 // authenticates on its own (render-time gating is not a security boundary),
@@ -21,6 +24,8 @@ const SESSION_EXPIRED = "로그인이 만료됐어요. 다시 로그인한 뒤 �
 const SAVE_FAILED = "프로필을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 const WATCH_FAILED = "관심 공고를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 const UNKNOWN_BID = "목록에 없는 공고라 관심 공고에 담지 못했어요. 새로고침한 뒤 다시 시도해 주세요.";
+const DEMO_BID = "가상 데이터 공고는 계정의 관심 공고에 담을 수 없어요. 실데이터 공고가 보이면 그때 담아 주세요.";
+const LOAD_WATCHED_FAILED = "관심 공고를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 
 type Auth = { ok: true; supabase: ServerClient; userId: string } | { ok: false; error: string };
 
@@ -64,12 +69,14 @@ export async function saveProfile(profile: Profile): Promise<SaveProfileResult> 
  *
  * No revalidation: the workspace updates optimistically and settles on
  * `watching`, and the layout reads the watchlist fresh whenever it renders.
- * Revalidating would re-render the current page (up to 300 notices) on every click.
+ * Revalidating would re-render the current page (up to 1,000 notices) on every click.
  */
 export async function toggleWatch(bidId: string): Promise<ToggleWatchResult> {
   const auth = await authenticate();
   if (!auth.ok) return auth;
   if (!isBidId(bidId)) return { ok: false, error: UNKNOWN_BID };
+  // Shown while live notices are unavailable; watchlist.bid_id references bids.
+  if (isDemoBidId(bidId)) return { ok: false, error: DEMO_BID };
 
   const { supabase, userId } = auth;
   // Delete first: if a row went away, the notice was watched and now is not.
@@ -89,4 +96,24 @@ export async function toggleWatch(bidId: string): Promise<ToggleWatchResult> {
     return { ok: false, error: WATCH_FAILED };
   }
   return { ok: true, watching: true };
+}
+
+/**
+ * The watched notices a visitor keeps in this browser (their ids live in
+ * localStorage, so the page cannot read them on the server), as they stand
+ * now. Notices are public, so no sign-in is needed; at most WATCH_LOOKUP_MAX
+ * well-formed ids are looked up.
+ */
+export async function loadWatchedBids(ids: unknown): Promise<LoadWatchedResult> {
+  if (!Array.isArray(ids)) return { ok: false, error: LOAD_WATCHED_FAILED };
+  const wanted = uniqueIds(ids, isBidId, WATCH_LOOKUP_MAX);
+  if (wanted.length === 0) return { ok: true, items: [] };
+  try {
+    const { watchedFromAnySource } = await import("./index");
+    return { ok: true, items: await watchedFromAnySource(wanted) };
+  } catch (err) {
+    unstable_rethrow(err);
+    console.error("[actions] loadWatchedBids failed:", err instanceof Error ? err.message.slice(0, 200) : "unknown error");
+    return { ok: false, error: LOAD_WATCHED_FAILED };
+  }
 }

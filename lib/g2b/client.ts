@@ -6,15 +6,22 @@ import "server-only";
 //   03 → empty list, 07/22/30… → typed errors (envelope.ts).
 // - Timeout per request; 2 retries on network errors, timeouts, HTTP 5xx/429
 //   and transient result codes, with exponential backoff.
-// - Pages until totalCount at the largest page size the API accepts
-//   (drops to SAFE_PAGE_SIZE once if PAGE_SIZE is rejected).
+// - Pages until totalCount at the largest page size the API accepts: when
+//   an operation answers 07 (입력범위값 초과) at PAGE_SIZE, page 1 is retried
+//   at SAFE_PAGE_SIZE and, if that works, the operation keeps the smaller
+//   size for the rest of the process. If the smaller size gets 07 too, the
+//   window (not the size) was rejected: the error is thrown and the size is
+//   left alone. Other operations are not affected.
+// - An optional deadline (ListOptions.deadline, epoch ms) bounds every
+//   request and retry: no request starts after it, a request in flight is
+//   aborted at it, and a retry whose backoff would end after it is not made.
 // - Tries each address of a service in order (spec.ts ServiceSpec) and keeps
 //   the one that answers.
 // - The service key never reaches a log line or an error message: URLs are
 //   redacted and messages pass through redactSecret.
 
 import { PAGE_SIZE, SAFE_PAGE_SIZE, type ServiceSpec, type ServiceVariant } from "./spec";
-import { G2bError, G2bKeyError, parseEnvelope, redactSecret, redactUrl, type G2bItem } from "./envelope";
+import { G2bDeadlineError, G2bError, G2bKeyError, parseEnvelope, redactSecret, redactUrl, type G2bItem } from "./envelope";
 
 export type QueryParams = { [key: string]: string | number | undefined };
 
@@ -51,6 +58,8 @@ export interface ListResult {
 export interface ListOptions {
   /** Overrides the client's maxPages for this call. */
   maxPages?: number;
+  /** Epoch ms after which no request is sent (and one in flight is aborted). */
+  deadline?: number;
 }
 
 export interface G2bClient {
@@ -90,7 +99,9 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
   const maxPages = options.maxPages ?? 40;
   const concurrency = Math.max(1, options.concurrency ?? 3);
   const log = options.log ?? (() => {});
-  let pageSize = options.pageSize ?? PAGE_SIZE;
+  const pageSize = options.pageSize ?? PAGE_SIZE;
+  /** Page size per operation (name with suffix) after a 07 at the default size. */
+  const reducedPageSize = new Map<string, number>();
 
   const resolved = new Map<string, number>();
   const byOperation: { [operation: string]: number } = {};
@@ -111,24 +122,29 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
     return `${variant.baseUrl}/${operation}${variant.suffix}?${qs.toString()}`;
   }
 
-  async function fetchOnce(url: string, opName: string) {
+  async function fetchOnce(url: string, opName: string, deadline: number) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new G2bDeadlineError();
+    const limit = Math.min(timeoutMs, remaining);
+    const cutByDeadline = limit < timeoutMs;
+    const timedOut = () => (cutByDeadline ? new G2bDeadlineError() : new G2bError("timeout", `요청 시간 초과(${timeoutMs}ms)`));
     requests++;
     byOperation[opName] = (byOperation[opName] ?? 0) + 1;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), limit);
     try {
       let res: Response;
       try {
         res = await fetchImpl(url, { signal: controller.signal, headers: { accept: "application/json" }, cache: "no-store" });
       } catch (err) {
-        if (controller.signal.aborted) throw new G2bError("timeout", `요청 시간 초과(${timeoutMs}ms)`);
+        if (controller.signal.aborted) throw timedOut();
         throw new G2bError("network", `네트워크 오류: ${safe(describeFetchError(err))}`);
       }
       let text: string;
       try {
         text = await res.text();
       } catch (err) {
-        if (controller.signal.aborted) throw new G2bError("timeout", `응답 읽기 시간 초과(${timeoutMs}ms)`);
+        if (controller.signal.aborted) throw timedOut();
         throw new G2bError("network", `응답 읽기 오류: ${safe(err instanceof Error ? err.message : String(err))}`);
       }
       return parseEnvelope(text, res.status);
@@ -137,13 +153,16 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
     }
   }
 
-  async function request(url: string, opName: string) {
+  async function request(url: string, opName: string, deadline: number) {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await fetchOnce(url, opName);
+        return await fetchOnce(url, opName, deadline);
       } catch (err) {
         const retryable = err instanceof G2bError && err.retryable;
-        if (!retryable || attempt >= retries) {
+        const wait = backoffMs * 2 ** attempt + Math.floor(Math.random() * backoffMs);
+        // A retry that could not start before the deadline is not worth the wait.
+        const outOfTime = retryable && Date.now() + wait >= deadline;
+        if (!retryable || attempt >= retries || outOfTime) {
           if (err instanceof G2bError) {
             // Name the operation; never let the key into the message.
             err.message = safe(`${opName}: ${err.message}`);
@@ -151,32 +170,43 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
           }
           throw new G2bError("unknown", safe(`${opName}: ${err instanceof Error ? err.message : String(err)}`));
         }
-        const wait = backoffMs * 2 ** attempt + Math.floor(Math.random() * backoffMs);
         log(`[g2b] ${opName} retry ${attempt + 1}/${retries} in ${wait}ms: ${err instanceof Error ? safe(err.message) : "error"}`);
         await sleep(wait);
       }
     }
   }
 
-  /** Page 1 at the current page size, dropping to SAFE_PAGE_SIZE once if the size is rejected. */
-  async function firstPage(variant: ServiceVariant, operation: string, params: QueryParams) {
+  /**
+   * Page 1 at this operation's page size. A 07 at the default size is retried
+   * once at SAFE_PAGE_SIZE; the smaller size is kept for this operation only
+   * if that retry succeeds (a second 07 means the window was the problem).
+   */
+  async function firstPage(variant: ServiceVariant, operation: string, params: QueryParams, deadline: number) {
     const opName = `${operation}${variant.suffix}`;
+    const size = reducedPageSize.get(opName) ?? pageSize;
     try {
-      return await request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: pageSize }), opName);
+      return { env: await request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: size }), opName, deadline), size };
     } catch (err) {
-      const sizeRejected = err instanceof G2bError && (err.kind === "range" || err.kind === "param");
-      if (!sizeRejected || pageSize <= SAFE_PAGE_SIZE) throw err;
-      log(`[g2b] ${opName}: numOfRows=${pageSize} rejected (${(err as G2bError).code}); retrying with ${SAFE_PAGE_SIZE}`);
-      pageSize = SAFE_PAGE_SIZE;
-      return request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: pageSize }), opName);
+      const sizeRejected = err instanceof G2bError && err.kind === "range";
+      if (!sizeRejected || size <= SAFE_PAGE_SIZE) throw err;
+      log(`[g2b] ${opName}: numOfRows=${size} rejected (${(err as G2bError).code}); retrying with ${SAFE_PAGE_SIZE}`);
+      try {
+        const env = await request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: SAFE_PAGE_SIZE }), opName, deadline);
+        reducedPageSize.set(opName, SAFE_PAGE_SIZE);
+        return { env, size: SAFE_PAGE_SIZE };
+      } catch (again) {
+        if (again instanceof G2bError && again.kind === "range") {
+          log(`[g2b] ${opName}: numOfRows=${SAFE_PAGE_SIZE} rejected too; the query range, not the page size, is out of bounds (keeping ${size})`);
+        }
+        throw again;
+      }
     }
   }
 
-  async function listOn(variant: ServiceVariant, operation: string, params: QueryParams, pageCap: number): Promise<ListResult> {
+  async function listOn(variant: ServiceVariant, operation: string, params: QueryParams, pageCap: number, deadline: number): Promise<ListResult> {
     const opName = `${operation}${variant.suffix}`;
     const started = Date.now();
-    const first = await firstPage(variant, operation, params);
-    const size = pageSize;
+    const { env: first, size } = await firstPage(variant, operation, params, deadline);
     const totalCount = first.totalCount;
     const totalPages = Math.max(1, Math.ceil(totalCount / size));
     const lastPage = Math.min(totalPages, pageCap);
@@ -190,7 +220,7 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
     const worker = async () => {
       while (cursor < rest.length) {
         const p = rest[cursor++];
-        const env = await request(buildUrl(variant, operation, { ...params, pageNo: p, numOfRows: size }), opName);
+        const env = await request(buildUrl(variant, operation, { ...params, pageNo: p, numOfRows: size }), opName, deadline);
         pages[p - 1] = env.items;
         fetched++;
       }
@@ -209,13 +239,14 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
   return {
     async list(service, operation, params, listOptions) {
       const pageCap = Math.max(1, listOptions?.maxPages ?? maxPages);
+      const deadline = listOptions?.deadline ?? Number.POSITIVE_INFINITY;
       const known = resolved.get(service.name);
       const all = service.variants.map((_, i) => i);
       const order = known === undefined ? all : [known, ...all.filter((i) => i !== known)];
       for (let n = 0; n < order.length; n++) {
         const variant = service.variants[order[n]];
         try {
-          const result = await listOn(variant, operation, params, pageCap);
+          const result = await listOn(variant, operation, params, pageCap, deadline);
           if (known === undefined) {
             resolved.set(service.name, order[n]);
             if (n > 0) log(`[g2b] ${service.name}: using address "${variant.id}"`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertWindow, formatKstMinute, kstDaySpan, splitRange, trackWindows, windowParams } from "./window";
+import { assertWindow, businessMinutesBetween, formatKstMinute, kstDaySpan, splitRange, trackWindows, windowParams } from "./window";
 
 // 2026-11-30 14:35:27 KST
 const NOW = new Date("2026-11-30T05:35:27Z");
@@ -69,5 +69,22 @@ describe("assertWindow", () => {
 
   it("rejects an end before the start", () => {
     expect(() => assertWindow(NOW, new Date(NOW.getTime() - 60_000))).toThrow(RangeError);
+  });
+});
+
+describe("businessMinutesBetween", () => {
+  const kst = (s: string) => new Date(`${s}+09:00`);
+  it("counts 09:00–18:00 KST on weekdays only", () => {
+    // Tue 07:10 back 48 h: Sun 07:10 → Tue 07:10 covers all of Monday's business hours.
+    expect(businessMinutesBetween(kst("2026-11-29T07:10:00"), kst("2026-12-01T07:10:00"))).toBe(9 * 60);
+    // Mon 07:10 back 48 h: Sat and Sun only.
+    expect(businessMinutesBetween(kst("2026-11-28T07:10:00"), kst("2026-11-30T07:10:00"))).toBe(0);
+    // Partial days at both ends.
+    expect(businessMinutesBetween(kst("2026-12-01T17:00:00"), kst("2026-12-02T10:30:00"))).toBe(60 + 90);
+  });
+  it("skips listed public holidays", () => {
+    // 2026-12-25 is a Friday holiday; Thu 18:00 → Sat has none.
+    expect(businessMinutesBetween(kst("2026-12-24T18:00:00"), kst("2026-12-26T12:00:00"))).toBe(0);
+    expect(businessMinutesBetween(kst("2026-12-24T18:00:00"), kst("2026-12-26T12:00:00"), new Set())).toBe(9 * 60);
   });
 });

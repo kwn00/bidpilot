@@ -18,6 +18,8 @@ export function DraftPanel({ match, profile }: { match: MatchResult; profile: Pr
   const hasAi = showAi && ai.text.length > 0;
   const shown = hasAi ? ai.text : base;
   const isNeg = match.bid.method === "negotiation";
+  // The routes read notices from live data only, so a fictional notice cannot be sent.
+  const canAsk = aiConfigured && match.bid.source === "live";
 
   const onGenerate = () => {
     setShowAi(true);
@@ -46,7 +48,7 @@ export function DraftPanel({ match, profile }: { match: MatchResult; profile: Pr
           )}
         </p>
         <div className="draft__actions">
-          {aiConfigured && !ai.busy && (
+          {canAsk && !ai.busy && (
             <button type="button" className="btn btn--accent btn--sm" onClick={onGenerate}>
               <Sparkles aria-hidden="true" size={15} /> {hasAi ? "다시 다듬기" : "Claude로 다듬기"}
             </button>
@@ -100,6 +102,7 @@ export function DraftPanel({ match, profile }: { match: MatchResult; profile: Pr
         </p>
       )}
       {!aiConfigured && <p className="draft__hint">Claude 연결이 설정되면 이 초안을 공고에 맞게 다듬을 수 있어요.</p>}
+      {aiConfigured && !canAsk && <p className="draft__hint">가상 데이터 공고라 Claude로 다듬을 수 없어요. 기본 초안은 그대로 쓸 수 있어요.</p>}
     </div>
   );
 }

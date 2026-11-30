@@ -4,9 +4,9 @@
 import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import type { G2bClient, ListResult, QueryParams } from "./client";
-import { runCollect } from "./collect";
+import { runCollect, ZERO_NOTICE_WARNING } from "./collect";
 import type { G2bItem } from "./envelope";
-import { OPS, type ServiceSpec } from "./spec";
+import { INQRY_DIV, OPS, type ServiceSpec } from "./spec";
 import {
   ITEM_CANCELLED,
   ITEM_NEGOTIATION,
@@ -21,32 +21,60 @@ import {
 type Row = { [k: string]: unknown };
 type Filter = (r: Row) => boolean;
 
-function memoryDb() {
+function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
   const tables: { [t: string]: Map<string, Row> } = { bids: new Map(), prespecs: new Map(), collection_runs: new Map() };
+  if (!opts.withoutMigration0004) tables.job_claims = new Map();
   const writes: { table: string; op: string; payload: unknown }[] = [];
+  const rpcs: { fn: string; args: unknown }[] = [];
   let seq = 0;
   const now = () => new Date().toISOString();
+  const missing = (table: string) => ({ data: null, error: { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` } });
 
-  function exec(table: string, op: string, payload: unknown, filters: Filter[], single: boolean) {
+  /** select("a,b,alias:col->key"): every column, plus aliased JSON paths (PostgREST syntax). */
+  function project(row: Row, columns: string | null): Row {
+    if (!columns) return row;
+    const out: Row = { ...row };
+    for (const part of columns.split(",")) {
+      const m = part.trim().match(/^(\w+):(\w+)->(\w+)$/);
+      if (!m) continue;
+      const json = row[m[2]] as Row | null | undefined;
+      out[m[1]] = json && typeof json === "object" && m[3] in json ? json[m[3]] : null;
+    }
+    return out;
+  }
+
+  function exec(table: string, op: string, payload: unknown, options: { onConflict?: string; ignoreDuplicates?: boolean } | undefined, filters: Filter[], single: boolean, columns: string | null) {
     const t = tables[table];
+    if (!t) return missing(table);
     const match = () => [...t.values()].filter((r) => filters.every((f) => f(r)));
     if (op !== "select") writes.push({ table, op, payload });
-    if (op === "select") return { data: match(), error: null };
+    if (op === "select") return { data: match().map((r) => project(r, columns)), error: null };
     if (op === "insert") {
       const row: Row = { id: ++seq, started_at: now(), fetched: 0, kept: 0, upserted: 0, ...(payload as Row) };
       t.set(String(row.id), row);
       return { data: single ? row : [row], error: null };
     }
     if (op === "upsert") {
-      for (const p of payload as Row[]) {
-        const prev = t.get(String(p.id));
-        t.set(String(p.id), { collected_at: prev?.collected_at ?? now(), ...(prev ?? {}), ...p });
+      const list = Array.isArray(payload) ? (payload as Row[]) : [payload as Row];
+      const keyOf = (r: Row) => (options?.onConflict ?? "id").split(",").map((c) => String(r[c])).join("/");
+      const inserted: Row[] = [];
+      for (const p of list) {
+        const key = keyOf(p);
+        const prev = t.get(key);
+        if (prev && options?.ignoreDuplicates) continue;
+        const row = { collected_at: prev?.collected_at ?? now(), ...(prev ?? {}), ...p };
+        t.set(key, row);
+        inserted.push(row);
       }
-      return { data: null, error: null };
+      return { data: inserted, error: null };
     }
     if (op === "update") {
-      for (const r of match()) Object.assign(r, payload);
-      return { data: null, error: null };
+      if (opts.withoutMigration0004 && table === "collection_runs" && (payload as Row).status === "warning") {
+        return { data: null, error: { code: "23514", message: 'new row for relation "collection_runs" violates check constraint "collection_runs_status_check"' } };
+      }
+      const rows = match();
+      for (const r of rows) Object.assign(r, payload);
+      return { data: rows, error: null };
     }
     throw new Error(`op ${op}`);
   }
@@ -55,21 +83,24 @@ function memoryDb() {
     from(table: string) {
       let op = "select";
       let payload: unknown = null;
+      let options: { onConflict?: string; ignoreDuplicates?: boolean } | undefined;
       let single = false;
+      let columns: string | null = null;
       const filters: Filter[] = [];
       const b = {
-        select: () => b,
+        select: (c?: string) => ((columns = op === "select" ? (c ?? null) : columns), b),
         insert: (p: unknown) => ((op = "insert"), (payload = p), b),
-        upsert: (p: unknown) => ((op = "upsert"), (payload = p), b),
+        upsert: (p: unknown, o?: typeof options) => ((op = "upsert"), (payload = p), (options = o), b),
         update: (p: unknown) => ((op = "update"), (payload = p), b),
         eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), b),
         in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), b),
         gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
+        lt: (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b),
         limit: () => b,
         single: () => ((single = true), b),
         then: (resolve: (v: unknown) => void, reject: (e: unknown) => void) => {
           try {
-            resolve(exec(table, op, payload, filters, single));
+            resolve(exec(table, op, payload, options, filters, single, columns));
           } catch (e) {
             reject(e);
           }
@@ -77,8 +108,13 @@ function memoryDb() {
       };
       return b;
     },
+    async rpc(fn: string, args: unknown) {
+      rpcs.push({ fn, args });
+      if (opts.withoutMigration0004) return { data: null, error: { code: "PGRST202", message: `Could not find the function public.${fn}` } };
+      return { data: 3, error: null };
+    },
   };
-  return { db: db as unknown as AdminClient, tables, writes };
+  return { db: db as unknown as AdminClient, tables, writes, rpcs };
 }
 
 function fakeApi(): G2bClient {
@@ -111,7 +147,7 @@ describe("runCollect with a database", () => {
     expect([...bids.values()].every((r) => r.requirements_status === "api_only" && r.is_sw === true)).toBe(true);
 
     // Bulk upserts: identical key sets, never collected_at (it keeps the insert default).
-    for (const w of writes.filter((x) => x.op === "upsert")) {
+    for (const w of writes.filter((x) => x.op === "upsert" && x.table !== "job_claims")) {
       const keys = (w.payload as Row[]).map((r) => Object.keys(r).sort().join(","));
       expect(new Set(keys).size).toBe(1);
       expect(keys[0].split(",")).not.toContain("collected_at");
@@ -130,14 +166,24 @@ describe("runCollect with a database", () => {
     expect(tables.prespecs.get("R26BD90000011")?.linked_bid_ids).toEqual(["R26BK90000101-000"]);
     expect(tables.prespecs.has("R26BD90000022")).toBe(false);
 
-    // The extraction job reads the attachments …
+    // Once a day the raw payloads of long-closed notices are pruned.
+    expect(first.pruned).toBe(3);
+
+    // The extraction job reads the attachments (keeping the collector's API items) …
     const row = bids.get("R26BK90000101-000")!;
-    Object.assign(row, { requirements_status: "extracted", summary: "요약", requirements: [{ id: "x", title: "x", rule: { type: "manual", reason: "r" }, source: { kind: "attachment", label: "l", quote: "q" } }] });
+    const extractedAt = "2026-11-30T05:40:00.000Z";
+    Object.assign(row, {
+      requirements_status: "extracted",
+      summary: "요약",
+      updated_at: extractedAt,
+      requirements: [...(row.requirements as Row[]), { id: "x", title: "x", rule: { type: "manual", reason: "r" }, source: { kind: "attachment", label: "l", quote: "q" } }],
+    });
 
     // … and the next run (forced: within the recent-run window) keeps it.
     const second = await runCollect({ now: NOW, client: fakeApi(), db, log: () => {}, force: true });
     expect(second.steps[0].preserved).toBe(1);
-    expect(bids.get("R26BK90000101-000")).toMatchObject({ requirements_status: "extracted", summary: "요약" });
+    expect(bids.get("R26BK90000101-000")).toMatchObject({ requirements_status: "extracted", summary: "요약", updated_at: extractedAt });
+    expect(second.pruned).toBeNull(); // once per KST day
     expect(bids.get("R26BK90000202-001")?.requirements_status).toBe("api_only");
     expect(tables.prespecs.get("R26BD90000011")?.linked_bid_ids).toEqual(["R26BK90000101-000"]);
 
@@ -158,5 +204,184 @@ describe("runCollect with a database", () => {
     const runs = [...tables.collection_runs.values()];
     expect(runs.map((r) => r.status)).toEqual(["error", "error"]);
     expect(String(runs[0].error)).toContain("connection reset");
+  });
+});
+
+/** A configurable fake API: list items per track, eligibility rows by range and by number. */
+function scriptedApi(script: {
+  registered?: G2bItem[];
+  changed?: G2bItem[];
+  license?: G2bItem[];
+  region?: G2bItem[];
+  onCall?: (operation: string, params: QueryParams) => void;
+}): G2bClient & { calls: { operation: string; params: QueryParams }[] } {
+  const calls: { operation: string; params: QueryParams }[] = [];
+  const result = (items: G2bItem[]): ListResult => ({ items, totalCount: items.length, pages: 1, truncated: false, variant: "2025" });
+  const byNumber = (rows: G2bItem[], params: QueryParams) => rows.filter((r) => r.bidNtceNo === params.bidNtceNo && r.bidNtceOrd === params.bidNtceOrd);
+  return {
+    calls,
+    async list(_s: ServiceSpec, operation: string, params: QueryParams) {
+      calls.push({ operation, params });
+      script.onCall?.(operation, params);
+      const div = params.inqryDiv;
+      if (operation === OPS.bidListServc) return result((div === INQRY_DIV.registered ? script.registered : script.changed) ?? []);
+      if (operation === OPS.bidLicenseLimit || operation === OPS.bidRegion) {
+        const rows = (operation === OPS.bidLicenseLimit ? script.license : script.region) ?? [];
+        // The range only has rows registered in the last 72 h: none of the stored, older notice.
+        return result(div === INQRY_DIV.byNumber ? byNumber(rows, params) : rows.filter((r) => r.bidNtceNo !== OLD_NO));
+      }
+      return result([]);
+    },
+    variantOf: () => "2025",
+    stats: () => ({ requests: calls.length, byOperation: {} }),
+  };
+}
+
+const OLD_NO = "R26BK90000606";
+/** Posted a week before the window, SW only through its 1468 licence; its 변경 arrives on the changed track. */
+const ITEM_OLD_CHANGED: G2bItem = {
+  bidNtceNo: OLD_NO,
+  bidNtceOrd: "000",
+  ntceKindNm: "변경공고",
+  bidNtceDt: "2026-11-20 10:00:00",
+  bidNtceNm: "2027년 업무 효율화 용역",
+  ntceInsttNm: "국가기관",
+  cntrctCnclsMthdNm: "제한경쟁",
+  sucsfbidMthdNm: "협상에의한계약",
+  bidClseDt: "2026-12-11 10:00:00",
+  chgDt: "2026-11-30 09:00:00",
+  chgNtceRsn: "입찰마감일시 연장",
+};
+const OLD_LICENSE: G2bItem = { bidNtceNo: OLD_NO, bidNtceOrd: "000", lmtGrpNo: "1", lcnsLmtNm: "소프트웨어사업자(컴퓨터관련서비스사업)/1468", permsnIndstrytyList: "" };
+
+describe("runCollect: what is written, and when", () => {
+  it("keeps updating a stored notice whose only SW signal is a 1468 licence, and looks up its unread 면허제한", async () => {
+    const { db, tables } = memoryDb();
+    tables.bids.set(`${OLD_NO}-000`, {
+      id: `${OLD_NO}-000`,
+      bid_no: OLD_NO,
+      bid_ord: "000",
+      title: "2027년 업무 효율화 용역",
+      is_sw: true,
+      changed_at: null,
+      requirements_status: "extracted",
+      requirements: [],
+      raw: { item: {}, licenseLimit: null, region: null },
+      attachments: [],
+      keywords: [],
+      scope: [],
+      updated_at: "2026-11-25T00:00:00.000Z",
+    });
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION], changed: [ITEM_OLD_CHANGED], license: [...LICENSE_ROWS, OLD_LICENSE], region: REGION_ROWS });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("ok");
+
+    const row = tables.bids.get(`${OLD_NO}-000`)!;
+    // The 변경 (new close_at, changed_at) is written, and the notice stays SW.
+    expect(row.changed_at).toBe("2026-11-30T00:00:00.000Z");
+    expect(row.close_at).toBe("2026-12-11T01:00:00.000Z");
+    expect(row.is_sw).toBe(true);
+    expect(row.requirements_status).toBe("api_only");
+    // Its 면허제한 had never been read: looked up per notice (the range does not reach that far back).
+    const perNotice = api.calls.filter((c) => c.params.inqryDiv === INQRY_DIV.byNumber).map((c) => [c.operation, c.params.bidNtceNo]);
+    expect(perNotice).toContainEqual([OPS.bidLicenseLimit, OLD_NO]);
+    expect((row.requirements as Row[]).map((r) => r.id)).toContain("license");
+    expect(s.steps[1]).toMatchObject({ name: "bids-changed", kept: 1, inserted: 0, upserted: 1 });
+  });
+
+  it("writes the notice list before the optional lookups start", async () => {
+    const { db, tables } = memoryDb();
+    let storedWhenLookupsStarted: string[] | null = null;
+    const api = scriptedApi({
+      registered: [ITEM_NEGOTIATION, ITEM_NOT_SW],
+      license: LICENSE_ROWS,
+      region: REGION_ROWS,
+      onCall: (operation) => {
+        if (operation === OPS.bidLicenseLimit && storedWhenLookupsStarted === null) storedWhenLookupsStarted = [...tables.bids.keys()];
+      },
+    });
+    await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(storedWhenLookupsStarted).toEqual(["R26BK90000101-000"]);
+    // … and the second write adds what the lookups found.
+    expect((tables.bids.get("R26BK90000101-000")!.requirements as Row[]).map((r) => r.id)).toEqual(["license", "region"]);
+  });
+
+  it("skips the optional lookups when over the time budget but still saves the list", async () => {
+    const { db, tables } = memoryDb();
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION], license: LICENSE_ROWS, region: REGION_ROWS });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false, budgetMs: -1 });
+    expect(s.status).toBe("ok");
+    expect(api.calls.every((c) => c.operation === OPS.bidListServc)).toBe(true);
+    expect(tables.bids.has("R26BK90000101-000")).toBe(true);
+    expect(s.steps[0].warnings.join(" ")).toContain("시간 예산");
+  });
+
+  it("sends no request after the deadline and closes its run rows", async () => {
+    const { db, tables } = memoryDb();
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION] });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false, deadlineMs: -1 });
+    expect(api.calls).toHaveLength(0);
+    expect(s.status).toBe("error");
+    expect([...tables.collection_runs.values()].map((r) => r.status)).toEqual(["error", "error"]);
+    expect(String(s.steps[0].error)).toContain("시간 예산");
+  });
+
+  it("closes run rows a killed run left running", async () => {
+    const { db, tables } = memoryDb();
+    const old = new Date(Date.now() - 15 * 60_000).toISOString();
+    const recent = new Date(Date.now() - 2 * 60_000).toISOString();
+    tables.collection_runs.set("90", { id: 90, job: "collect", track: "bids-registered", status: "running", started_at: old });
+    tables.collection_runs.set("91", { id: 91, job: "extract", track: null, status: "running", started_at: old });
+    tables.collection_runs.set("92", { id: 92, job: "collect", track: "bids-changed", status: "running", started_at: recent });
+    const s = await runCollect({ now: NOW, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false });
+    expect(tables.collection_runs.get("90")).toMatchObject({ status: "error", error: "시간 초과로 중단됨" });
+    expect(tables.collection_runs.get("91")?.status).toBe("running"); // another job's row
+    // A run started 2 minutes ago may still be going: this run skips.
+    expect(s.status).toBe("skipped");
+  });
+});
+
+describe("runCollect: a weekday with no registered notices", () => {
+  it("records a warning and reports it (status warning)", async () => {
+    const { db, tables } = memoryDb();
+    const s = await runCollect({ now: NOW, client: scriptedApi({ changed: [ITEM_QUALIFICATION_CHANGED] }), db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("warning");
+    expect(s.steps[0]).toMatchObject({ name: "bids-registered", status: "warning", fetched: 0 });
+    const run = [...tables.collection_runs.values()].find((r) => r.track === "bids-registered")!;
+    expect(run).toMatchObject({ status: "warning", error: `경고: ${ZERO_NOTICE_WARNING}` });
+  });
+
+  it("stays ok over a weekend", async () => {
+    const { db } = memoryDb();
+    // Monday 07:10 KST: the 48 h window is Saturday and Sunday.
+    const monday = new Date("2026-11-29T22:10:00Z");
+    const s = await runCollect({ now: monday, client: scriptedApi({}), db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("ok");
+    expect(s.steps[0].status).toBe("ok");
+  });
+
+  it("writes 'ok' with the note when the database predates the 'warning' status (0004)", async () => {
+    const { db, tables } = memoryDb({ withoutMigration0004: true });
+    const lines: string[] = [];
+    const s = await runCollect({ now: NOW, client: scriptedApi({}), db, log: (l) => lines.push(l), includePrespecs: false });
+    expect(s.status).toBe("warning");
+    const run = [...tables.collection_runs.values()].find((r) => r.track === "bids-registered")!;
+    expect(run).toMatchObject({ status: "ok", error: `경고: ${ZERO_NOTICE_WARNING}` });
+    expect(s.pruned).toBeNull();
+    expect(lines.join("\n")).toContain("0004_feed_jobs_limits.sql");
+  });
+});
+
+describe("runCollect: pruning raw payloads", () => {
+  it("prunes once per KST day, from 07:00", async () => {
+    const { db, rpcs } = memoryDb();
+    const early = new Date("2026-11-30T21:30:00Z"); // 06:30 KST on 12-01
+    const a = await runCollect({ now: early, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
+    expect(a.pruned).toBeNull();
+    const later = new Date("2026-11-30T22:15:00Z"); // 07:15 KST
+    const b = await runCollect({ now: later, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
+    const c = await runCollect({ now: new Date("2026-12-01T03:15:00Z"), client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
+    expect([b.pruned, c.pruned]).toEqual([3, null]);
+    expect(rpcs).toEqual([{ fn: "prune_closed_raw", args: { p_days: 90 } }]);
   });
 });

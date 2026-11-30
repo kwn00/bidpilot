@@ -2903,6 +2903,33 @@ select.input {
   flex-wrap: wrap;
   gap: 8px;
 }
+/* ---------- watchlist ---------- */
+.watched {
+  display: grid;
+  gap: 32px;
+}
+.watched__group {
+  display: grid;
+  gap: 14px;
+}
+.watched__status {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+.watched__note {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+/* Sits above the card's stretched title link so it can be clicked on its own. */
+.watched__link {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  font-size: var(--fs-sm);
+}
 /* ---------- responsive ---------- */
 
 /* Laptop and tablet: the sidebar becomes a labeled icon rail. */

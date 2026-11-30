@@ -125,7 +125,10 @@ export const RANGE_INQRY_DIV = INQRY_DIV.registered;
  */
 export const MAX_SPAN_DAYS = 6;
 
-/** Rows per page. [S5] reports 999 accepted. UNVERIFIED: the client drops to SAFE_PAGE_SIZE if 999 is rejected. */
+/**
+ * Rows per page. [S5] reports 999 accepted. UNVERIFIED: an operation that answers 07 at 999
+ * is retried at SAFE_PAGE_SIZE and keeps it if that works (client.ts).
+ */
 export const PAGE_SIZE = 999;
 /** [S1][S3] use 100 as their documented maximum. */
 export const SAFE_PAGE_SIZE = 100;

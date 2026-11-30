@@ -13,7 +13,9 @@
 // urgent      "긴급" in 공고종류명 or 공고명.
 // is_sw       infoBizYn = Y, swBizObjYn = Y, 업종코드 1468 in 면허제한정보, or an SW
 //             keyword in the title (but "유지관리/유지보수" alone next to facility
-//             words such as 시설물 · 청소 · 승강기 is not enough). Only SW rows are stored.
+//             words such as 시설물 · 청소 · 승강기 is not enough, and "프로그램 / 디지털"
+//             count only next to 개발 · 구축 · 도입 …). Only SW rows are stored, plus
+//             rows already stored (the collector keeps updating those).
 // requirements from the API only: one `license` rule from 면허제한정보 and one
 //             `region` rule from 참가가능지역정보, status `api_only`.
 
@@ -153,9 +155,26 @@ export function isLocalGovName(name: string | undefined): boolean {
   return false;
 }
 
-/** SW 공고 title keywords (task brief list, plus 클라우드 · 인공지능 · 정보보호 · 전자정부). */
-export const SW_TITLE = /시스템|소프트웨어|S\/W|SW|정보화|홈페이지|누리집|플랫폼|유지관리|유지보수|데이터|전산|앱|웹|클라우드|인공지능|정보보호|전자정부/;
+/**
+ * SW 공고 title keywords: the task brief list, 클라우드 · 인공지능 · 정보보호 · 전자정부,
+ * and (review 2026-11-30) 빅데이터 · 정보보안 · 보안관제 · 정보통신 · 전자결재 · 챗봇 ·
+ * 키오스크 · 솔루션 · 메타버스 · 디지털 트윈.
+ * Latin abbreviations (SW, S/W, AI, ICT, ISP, ISMP, DBMS, DB, GIS) match only as their own
+ * word: not inside a longer Latin word ("AIR", "SWAT", "KDB", "GISA"), while Korean text may
+ * follow directly ("AI기반", "DB구축"). DBMS is listed itself because the word rule would
+ * not let "DB" match inside it. Case-sensitive: titles write these in capitals.
+ */
+export const SW_TITLE =
+  /시스템|소프트웨어|정보화|홈페이지|누리집|플랫폼|유지관리|유지보수|빅데이터|데이터|전산|앱|웹|클라우드|인공지능|정보보호|정보보안|보안관제|정보통신|전자정부|전자결재|챗봇|키오스크|솔루션|메타버스|디지털\s*트윈|(?<![A-Za-z])(?:S\/W|SW|AI|ICT|ISP|ISMP|DBMS|DB|GIS)(?![A-Za-z])/;
 const SW_TITLE_ALL = new RegExp(SW_TITLE.source, "g");
+
+/**
+ * Words that are SW only in some titles: "학사관리 프로그램 개발", "디지털 전환" are;
+ * "청소년 문화 프로그램 운영", "디지털 성범죄 예방교육" are not. They count when the title
+ * also names SW work (WEAK_SW_COMPANION); otherwise the notice is left to the 1468 check.
+ */
+const WEAK_SW_TITLE = /프로그램|디지털/g;
+const WEAK_SW_COMPANION = /개발|구축|고도화|개선|도입|설치|구매|라이선스|업그레이드|전환|유지관리|유지보수/;
 
 /** Keywords that also name building and plant maintenance. */
 const GENERIC_SW_WORDS = new Set(["유지관리", "유지보수"]);
@@ -172,6 +191,12 @@ export interface SwClass {
   isSw: boolean;
   /** Why it counts as SW (for raw / debugging). */
   reasons: string[];
+  /**
+   * Not SW by what is known, but the title does not rule it out (no SW word but no
+   * facility word either, a weak word alone, or a generic word next to facility work):
+   * a 1468 row in 면허제한정보 would make it SW, so it is worth a per-notice lookup.
+   */
+  ambiguous: boolean;
 }
 
 export function classifySw(item: G2bItem, licenseCodes: readonly string[]): SwClass {
@@ -180,12 +205,16 @@ export function classifySw(item: G2bItem, licenseCodes: readonly string[]): SwCl
   if (field(item, BID_FIELDS.swBiz)?.toUpperCase() === "Y") reasons.push("SW사업");
   if (licenseCodes.includes(SW_LICENSE_CODE)) reasons.push(`업종 ${SW_LICENSE_CODE}`);
   const title = field(item, BID_FIELDS.title) ?? "";
-  const words = [...new Set(title.match(SW_TITLE_ALL) ?? [])];
+  const strong = title.match(SW_TITLE_ALL) ?? [];
+  const weak = title.match(WEAK_SW_TITLE) ?? [];
+  const words = [...new Set([...strong, ...(weak.length > 0 && WEAK_SW_COMPANION.test(title) ? weak : [])])];
   const genericOnly = words.length > 0 && words.every((w) => GENERIC_SW_WORDS.has(w));
-  if (words.length > 0 && !(genericOnly && reasons.length === 0 && FACILITY_WORK.test(title))) {
+  const facility = FACILITY_WORK.test(title);
+  if (words.length > 0 && !(genericOnly && reasons.length === 0 && facility)) {
     reasons.push(`공고명 '${words.join("', '")}'`);
   }
-  return { isSw: reasons.length > 0, reasons };
+  const isSw = reasons.length > 0;
+  return { isSw, reasons, ambiguous: !isSw && (words.length > 0 || weak.length > 0 || !facility) };
 }
 
 /** True when a title alone marks an SW notice (used for 사전규격, which has no 업종 data). */

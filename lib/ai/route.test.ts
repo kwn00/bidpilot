@@ -1,7 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
 import { demoProfile, getDemoData } from "../demo";
-import { aiHandler, COPY, MAX_BODY_BYTES, writeModel, type AiDeps } from "./route";
+import { aiHandler, COPY, MAX_BODY_BYTES, MAX_TOKENS, STREAM_DEADLINE_MS, streamText, writeModel, type AiDeps } from "./route";
+import { draftPrompt } from "./prompts";
+import { matchBid } from "../domain/match";
 
 const NOW = new Date("2026-11-30T03:00:00Z");
 const bid = getDemoData(NOW).bids[0];
@@ -105,6 +107,54 @@ describe("aiHandler", () => {
     expect(await errorOf(limited)).toContain("20회");
     const down = await aiHandler("draft", deps({ consume: async () => ({ ok: false, reason: "unavailable", limit: 20 }) }).d)(post({ bidId: bid.id, profile }));
     expect(down.status).toBe(503);
+  });
+
+  it("says so plainly when the service-wide daily cap is reached", async () => {
+    const res = await aiHandler("memo", deps({ consume: async () => ({ ok: false, reason: "global", limit: 200 }) }).d)(post({ bidId: bid.id, profile }));
+    expect(res.status).toBe(429);
+    expect(await errorOf(res)).toBe(COPY.globalLimit);
+    expect(COPY.globalLimit).toContain("오늘 서비스 전체 사용 한도에 도달했어요");
+  });
+
+  it("caps output for these short documents well under the old 16,000 tokens", async () => {
+    for (const kind of ["draft", "memo"] as const) {
+      const { d, streamFn } = deps();
+      await (await aiHandler(kind, d)(post({ bidId: bid.id, profile }))).text();
+      const params = (streamFn.mock.calls[0] as unknown as [{ max_tokens: number }])[0];
+      expect(params.max_tokens).toBe(MAX_TOKENS[kind]);
+      expect(params.max_tokens).toBeGreaterThanOrEqual(4_000);
+      expect(params.max_tokens).toBeLessThanOrEqual(6_000);
+    }
+    expect(STREAM_DEADLINE_MS).toBeLessThan(120_000);
+  });
+
+  it("ends a stream that runs past the time limit with the length note", async () => {
+    const abort = vi.fn();
+    let release: (() => void) | null = null;
+    const slow = {
+      abort: () => {
+        abort();
+        release?.();
+      },
+      finalMessage: async () => ({ stop_reason: "end_turn" }),
+      async *[Symbol.asyncIterator]() {
+        yield delta("앞부분");
+        await new Promise<void>((r) => (release = r));
+        throw new Anthropic.APIUserAbortError();
+      },
+    };
+    const client = { beta: { messages: { stream: () => slow } } } as unknown as Parameters<typeof streamText>[0];
+    const prompt = draftPrompt(matchBid(bid, profile, NOW), profile);
+    const res = await streamText(client, "claude-sonnet-5-5", prompt, undefined, { maxTokens: 5_000, deadlineMs: 20 });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("앞부분\n\n(답변이 길어 중간에 끊겼어요.)");
+    expect(abort).toHaveBeenCalled();
+  });
+
+  it("keeps the length note on a max_tokens stop", async () => {
+    const capped = fakeStream([delta("목차")], "max_tokens");
+    const res = await aiHandler("draft", deps({ stream: capped }).d)(post({ bidId: bid.id, profile }));
+    expect(await res.text()).toBe("목차\n\n(답변이 길어 중간에 끊겼어요.)");
   });
 
   it("does not count a call for a request that fails validation", async () => {

@@ -771,6 +771,11 @@ export function getDemoData(now: Date = new Date()): DemoData {
   return memo.data;
 }
 
+/** True for the id of a fictional demo notice ("b01"); live ids never take this form. */
+export function isDemoBidId(id: string): boolean {
+  return getDemoData().bids.some((b) => b.id === id);
+}
+
 /** The fictional company the demo is matched against (㈜솔마루소프트). */
 export function demoProfile(now: Date = new Date()): Profile {
   return getDemoData(now).profile;

@@ -6,8 +6,10 @@ const createClient = vi.fn();
 const revalidatePath = vi.fn();
 vi.mock("../supabase/server", () => ({ createClient: () => createClient() }));
 vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
+const watchedFromAnySource = vi.fn();
+vi.mock("./index", () => ({ watchedFromAnySource: (ids: string[]) => watchedFromAnySource(ids) }));
 
-const { saveProfile, toggleWatch } = await import("./actions");
+const { loadWatchedBids, saveProfile, toggleWatch } = await import("./actions");
 
 const USER = { id: "11111111-1111-4111-8111-111111111111", email: "a@example.com" };
 
@@ -97,11 +99,38 @@ describe("toggleWatch", () => {
     expect(fk.result.ok).toBe(false);
   });
 
+  it("explains that demo notices cannot be saved to an account, without querying", async () => {
+    const { result, calls } = await run(() => ({ data: [], error: null }), "b01");
+    expect(result).toEqual({ ok: false, error: expect.stringContaining("가상 데이터 공고") });
+    expect(calls).toEqual([]);
+  });
+
   it("rejects malformed ids without querying", async () => {
     for (const bad of ["", "../x", "a b", "x".repeat(101), 42 as unknown as string]) {
       const { result, calls } = await run(() => ({ data: [], error: null }), bad);
       expect(result.ok).toBe(false);
       expect(calls).toEqual([]);
     }
+  });
+});
+
+describe("loadWatchedBids", () => {
+  beforeEach(() => {
+    watchedFromAnySource.mockReset();
+  });
+
+  it("looks up well-formed, unique ids only", async () => {
+    watchedFromAnySource.mockResolvedValue([{ id: "b01", state: "open", bid: null }]);
+    const r = await loadWatchedBids(["b01", "b01", "../x", 3, "R26BK00012345-000"]);
+    expect(r).toEqual({ ok: true, items: [{ id: "b01", state: "open", bid: null }] });
+    expect(watchedFromAnySource).toHaveBeenCalledWith(["b01", "R26BK00012345-000"]);
+    expect(await loadWatchedBids([])).toEqual({ ok: true, items: [] });
+  });
+
+  it("answers in Korean for bad input and read failures", async () => {
+    expect(await loadWatchedBids("b01")).toMatchObject({ ok: false });
+    watchedFromAnySource.mockRejectedValue(new Error("db down"));
+    const r = await loadWatchedBids(["b01"]);
+    expect(r).toEqual({ ok: false, error: "관심 공고를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요." });
   });
 });

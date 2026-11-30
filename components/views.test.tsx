@@ -9,6 +9,9 @@ import { WorkspaceProvider, normalizeProfile, normalizeWatchlist } from "./works
 import { BidDetail } from "./BidDetail";
 import { TodayView } from "./TodayView";
 import { WatchlistView } from "./WatchlistView";
+import { PrespecItem } from "./PrespecItem";
+import { DDay } from "./primitives";
+import type { WatchedBid } from "@/lib/data/source";
 import { memoMarkdown, memoOpinion, templateDraft } from "./drafts";
 import { listBid } from "./slim";
 
@@ -59,11 +62,12 @@ function liveBid(over: Partial<Bid> = {}): Bid {
   };
 }
 
-function wrap(node: ReactNode, mode: AppInfo["mode"] = "live") {
+function wrap(node: ReactNode, mode: AppInfo["mode"] = "live", user: { signedIn?: boolean; watchlist?: string[] } = {}) {
+  const signedIn = user.signedIn ?? false;
   return (
-    <AppInfoProvider value={{ mode, collectedAt: iso(-0.1), authAvailable: true, aiConfigured: false, email: null }}>
+    <AppInfoProvider value={{ mode, collectedAt: iso(-0.1), authAvailable: true, aiConfigured: false, email: signedIn ? "a@example.com" : null }}>
       <ToastProvider>
-        <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn={false} mode={mode}>
+        <WorkspaceProvider init={{ profile, customized: false, watchlist: user.watchlist ?? [] }} demoProfile={profile} signedIn={signedIn} mode={mode}>
           {node}
         </WorkspaceProvider>
       </ToastProvider>
@@ -77,7 +81,7 @@ const noJunk = (html: string) => {
 
 describe("BidDetail with live-shaped notices", () => {
   it("renders fallbacks for unknown price, method 'other', no competition and unread attachments", () => {
-    const html = renderToString(wrap(<BidDetail bid={liveBid()} />));
+    const html = renderToString(wrap(<BidDetail bid={liveBid()} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html).toContain("제한경쟁(최저가)");
     expect(html).toContain("미공개");
@@ -95,20 +99,20 @@ describe("BidDetail with live-shaped notices", () => {
   });
 
   it("hides the qualification calculator when neither 기초금액 nor 추정가격 is known", () => {
-    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification" })} />));
+    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification" })} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html).not.toContain("투찰 구간 계산기");
   });
 
   it("assumes 기초금액 from 추정가격 and says so", () => {
-    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification", estPrice: 90_000_000 })} />));
+    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification", estPrice: 90_000_000 })} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html).toContain("투찰 구간 계산기");
     expect(html).toContain("추정가격 × 1.1");
   });
 
   it("runs the negotiation simulator without 배점 or 추정가격", () => {
-    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "negotiation" })} />));
+    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "negotiation" })} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html).toContain("가격점수 시뮬레이터");
     expect(html).toContain("기술 90 : 가격 10 가정");
@@ -117,7 +121,7 @@ describe("BidDetail with live-shaped notices", () => {
 
   it("keeps the demo copy in demo mode", () => {
     const bid = getDemoData(NOW).bids.find((b) => b.id === "b01")!;
-    const html = renderToString(wrap(<BidDetail bid={bid} />, "demo"));
+    const html = renderToString(wrap(<BidDetail bid={bid} now={NOW.toISOString()} />, "demo"));
     noJunk(html);
     expect(html).toContain("가상 데이터");
     expect(html).toContain("가상 공고라 나라장터에는 원문이 없습니다");
@@ -139,6 +143,12 @@ describe("TodayView with many notices", () => {
     expect(html).toContain("기타 계약방법");
   });
 
+  it("says plainly when the list was cut at the limit", () => {
+    const html = renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} truncatedAt={1000} />));
+    expect(html).toContain("마감이 가까운 <!-- -->1,000<!-- -->건만 불러왔어요");
+    expect(renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} />))).not.toContain("건만 불러왔어요");
+  });
+
   it("leaves closed notices out of the feed", () => {
     const html = renderToString(
       wrap(<TodayView bids={[liveBid({ closeAt: iso(-0.5) })]} prespecs={[]} now={NOW.toISOString()} />),
@@ -148,10 +158,63 @@ describe("TodayView with many notices", () => {
 });
 
 describe("WatchlistView", () => {
-  it("renders an empty list with the sign-in hint for visitors", () => {
-    const html = renderToString(wrap(<WatchlistView bids={[liveBid()]} />));
-    expect(html).toContain("아직 담아 둔 공고가 없어요");
+  const now = NOW.toISOString();
+
+  it("does not claim an empty list for a visitor before their browser's list is read", () => {
+    const html = renderToString(wrap(<WatchlistView initial={[]} listFailed={false} now={now} />));
+    expect(html).toContain("관심 공고를 불러오는 중이에요");
+    expect(html).not.toContain("아직 담아 둔 공고가 없어요");
     expect(html).toContain("로그인하면 프로필과 관심 공고가 저장돼요");
+  });
+
+  it("shows the empty state for a signed-in viewer with nothing saved", () => {
+    const html = renderToString(wrap(<WatchlistView initial={[]} listFailed={false} now={now} />, "live", { signedIn: true }));
+    expect(html).toContain("아직 담아 둔 공고가 없어요");
+    expect(html).toContain("담아 둔 공고 0건");
+  });
+
+  it("says the list could not be read instead of claiming nothing is saved", () => {
+    const html = renderToString(wrap(<WatchlistView initial={[]} listFailed now={now} />, "live", { signedIn: true }));
+    expect(html).toContain("관심 공고 목록을 불러오지 못했어요");
+    expect(html).not.toContain("아직 담아 둔 공고가 없어요");
+  });
+
+  it("keeps closed, cancelled and superseded notices with their state", () => {
+    const open = listBid(liveBid());
+    const closed = listBid(liveBid({ id: "R26BK00000002-000", no: "R26BK00000002", title: "마감된 공고", closeAt: iso(-3) }));
+    const cancelled = listBid(liveBid({ id: "R26BK00000003-000", no: "R26BK00000003", title: "취소된 공고" }));
+    const replaced = listBid(liveBid({ id: "R26BK00000004-000", no: "R26BK00000004", title: "바뀐 공고" }));
+    const initial: WatchedBid[] = [
+      { id: closed.id, state: "closed", bid: closed },
+      { id: open.id, state: "open", bid: open },
+      { id: cancelled.id, state: "cancelled", bid: cancelled },
+      { id: replaced.id, state: "superseded", bid: replaced, current: { id: "R26BK00000004-001", ord: "001", closeAt: iso(7) } },
+      { id: "R26BK00000005-000", state: "missing", bid: null },
+    ];
+    const ids = initial.map((w) => w.id);
+    const html = renderToString(wrap(<WatchlistView initial={initial} listFailed={false} now={now} />, "live", { signedIn: true, watchlist: ids }));
+    noJunk(html);
+    expect(html).toContain("담아 둔 공고 5건");
+    expect(html.match(/class="bid-card /g)?.length).toBe(5);
+    expect(html).toContain("진행 중인 공고 <!-- -->1<!-- -->건");
+    for (const text of ["마감", "취소", "새 차수로 대체됨", "찾을 수 없음", "마감된 공고", "취소된 공고"]) expect(html).toContain(text);
+    expect(html).toContain('href="/bids/R26BK00000004-001"');
+    expect(html.match(/aria-label="관심 공고: /g)?.length).toBe(5);
+  });
+});
+
+describe("dates from the server render", () => {
+  it("decides D-day and 마감 from the given clock, not the machine's", () => {
+    const close = "2026-12-01T01:00:00Z";
+    expect(renderToString(<DDay date={close} now="2026-12-01T00:59:00Z" />)).toContain("D-day");
+    expect(renderToString(<DDay date={close} now="2026-12-01T01:01:00Z" />)).toContain("마감");
+    expect(renderToString(<DDay date={close} now="2026-11-28T01:00:00Z" />)).toContain("D-3");
+  });
+
+  it("marks a pre-spec's comment deadline from the given clock", () => {
+    const p = getDemoData(NOW).prespecs.find((x) => x.linkedBidIds.length === 0)!;
+    expect(renderToString(<PrespecItem p={p} now={new Date(Date.parse(p.opinionCloseAt) + 60_000).toISOString()} />)).toContain("의견 마감됨");
+    expect(renderToString(<PrespecItem p={p} now={new Date(Date.parse(p.opinionCloseAt) - 60_000).toISOString()} />)).toContain("의견 마감 ");
   });
 });
 

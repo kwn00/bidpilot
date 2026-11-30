@@ -99,13 +99,20 @@ export function ScoreRing({ value, label = "적합도" }: { value: number; label
   );
 }
 
-/** D-3 / D-day, or 마감 once the instant has passed. Day counts use the KST calendar. */
-export function DDay({ date }: { date: DateInput }) {
-  const t = typeof date === "string" ? Date.parse(date) : date.getTime();
-  if (Number.isFinite(t) && t < Date.now()) return <span className="dday dday--calm">마감</span>;
-  const n = daysUntil(date);
+const instant = (d: DateInput) => (typeof d === "string" ? Date.parse(d) : d.getTime());
+
+/**
+ * D-3 / D-day, or 마감 once the instant has passed. Day counts use the KST calendar.
+ * `now` comes from the server render (not the browser clock), so the server
+ * HTML and hydration agree even in the minute a deadline passes.
+ */
+export function DDay({ date, now }: { date: DateInput; now: DateInput }) {
+  const at = new Date(instant(now));
+  const t = instant(date);
+  if (Number.isFinite(t) && t < at.getTime()) return <span className="dday dday--calm">마감</span>;
+  const n = daysUntil(date, at);
   const tone = n <= 2 ? "hot" : n <= 5 ? "warm" : "calm";
-  return <span className={`dday dday--${tone}`}>{dDayLabel(date)}</span>;
+  return <span className={`dday dday--${tone}`}>{dDayLabel(date, at)}</span>;
 }
 
 export function Section({

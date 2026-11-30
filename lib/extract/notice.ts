@@ -12,8 +12,10 @@ import "server-only";
 //                (only archives / Office files / scans / 배포용 HWP).
 // - failed:      nothing readable or the model call failed in a way a later
 //                run may fix (timeouts, HTTP errors, blocked hosts, refusals,
-//                no attachments yet). The collector resets failed notices to
-//                api_only while they are in its window, so they are retried.
+//                no attachments yet). The job (job.ts) retries a failed notice
+//                up to 3 attempts in all (extraction_meta.attempts); the
+//                collector sets it back to api_only, with a fresh count, only
+//                when the notice changes or gains attachments (lib/g2b/merge.ts).
 // Requirements are only rewritten on `extracted`; otherwise the collector's
 // API items stay and the engine adds its own "첨부 문서를 읽지 못함" item.
 
@@ -29,8 +31,9 @@ import { validateExtraction } from "./schema";
 import { apiRequirements, mergeKeywords, mergeRequirements } from "./merge";
 import type { ExtractedDoc, ExtractionMetaRecord, FileOutcome } from "./types";
 
-/** Columns the job reads for each candidate notice. */
-export const CANDIDATE_COLUMNS = "id,bid_no,title,agency,demand_agency,contract_method,est_price,attachments,requirements,keywords,summary,scope,close_at,posted_at,updated_at";
+/** Columns the job reads for each candidate notice (from bids_current, or bids before 0004). */
+export const CANDIDATE_COLUMNS =
+  "id,bid_no,title,agency,demand_agency,contract_method,est_price,attachments,requirements,keywords,summary,scope,close_at,posted_at,updated_at,requirements_status,extraction_meta,notice_kind";
 
 export type CandidateRow = Pick<
   BidRow,
@@ -49,6 +52,9 @@ export type CandidateRow = Pick<
   | "close_at"
   | "posted_at"
   | "updated_at"
+  | "requirements_status"
+  | "extraction_meta"
+  | "notice_kind"
 >;
 
 export interface NoticeDeps {

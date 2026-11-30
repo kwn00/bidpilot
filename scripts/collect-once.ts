@@ -8,6 +8,8 @@
 // Reads DATA_GO_KR_SERVICE_KEY, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY
 // from the shell, and fills any that are missing from .env.local / .env
 // (e.g. after `vercel env pull .env.local`). Values are never printed.
+// Calls runCollect directly, so CRON_SECRET is not needed, and runs without
+// the scheduled route's time budget and deadline.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -83,11 +85,12 @@ async function main() {
     includePrespecs: opts.includePrespecs,
     force: true,
     budgetMs: Number.POSITIVE_INFINITY,
+    deadlineMs: Number.POSITIVE_INFINITY,
     log: (line) => console.log(line),
   });
   console.log(JSON.stringify(summary, null, 2));
   console.log(`[collect-once] ${describeSummary(summary)}`);
-  process.exit(summary.status === "error" ? 1 : 0);
+  process.exit(summary.status === "error" || summary.status === "warning" ? 1 : 0);
 }
 
 main().catch((err: unknown) => {

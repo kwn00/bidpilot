@@ -23,7 +23,7 @@ import { BiddersBars, TechScoreChart } from "./charts";
 import { DEFAULT_RATIO, NegotiationSimulator, QualificationCalculator } from "./PriceTools";
 import { DraftPanel } from "./DraftPanel";
 import { ApprovalMemo } from "./ApprovalMemo";
-import { ModeBadge, useAppInfo } from "./app-context";
+import { ModeBadge } from "./app-context";
 import { useWorkspace } from "./workspace";
 import { G2B_HOME, methodLabel, money, requirementsNote, safeHref } from "./labels";
 
@@ -35,14 +35,17 @@ interface TimelineItem {
   note?: string;
 }
 
-export function BidDetail({ bid, prespecNo }: { bid: Bid; prespecNo?: string }) {
-  const { mode } = useAppInfo();
+/** `now`: the server render's clock (ISO), so D-day and the timeline hydrate without a mismatch. */
+export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: string; now: string }) {
   const { profile, isWatched, toggleWatch } = useWorkspace();
   const [memoOpen, setMemoOpen] = useState(false);
-  const match = useMemo(() => matchBid(bid, profile), [bid, profile]);
+  const at = useMemo(() => new Date(now), [now]);
+  const match = useMemo(() => matchBid(bid, profile, at), [bid, profile, at]);
   const { verdict, checks } = match;
   const watched = isWatched(bid.id);
-  const live = mode === "live" && bid.source === "live";
+  // The notice's own origin decides: while live notices are unavailable the
+  // pages show demo notices, but a saved live notice can still be opened.
+  const live = bid.source === "live";
 
   const c = bid.competition;
   const inc = c.incumbent;
@@ -105,7 +108,7 @@ export function BidDetail({ bid, prespecNo }: { bid: Bid; prespecNo?: string }) 
               <FilePenLine aria-hidden="true" size={12} /> {Number(bid.ord) > 0 ? `정정 ${Number(bid.ord)}차` : "정정"}
             </span>
           )}
-          <ModeBadge />
+          <ModeBadge origin={bid.source} />
         </div>
         <h1 className="detail__title">{bid.title}</h1>
         <p className="detail__sub">
@@ -141,7 +144,7 @@ export function BidDetail({ bid, prespecNo }: { bid: Bid; prespecNo?: string }) 
             <div>
               <dt>입찰 마감</dt>
               <dd className="num">
-                {fullDateTime(bid.closeAt)} <DDay date={bid.closeAt} />
+                {fullDateTime(bid.closeAt)} <DDay date={bid.closeAt} now={now} />
               </dd>
             </div>
             <div>
@@ -277,7 +280,7 @@ export function BidDetail({ bid, prespecNo }: { bid: Bid; prespecNo?: string }) 
             <h2 className="rail__title">일정</h2>
             <ol className="timeline">
               {timeline.map((t) => {
-                const d = daysUntil(t.date);
+                const d = daysUntil(t.date, at);
                 return (
                   <li key={t.label} className={`timeline__item${d < 0 ? " is-past" : ""}${d === 0 ? " is-today" : ""}`}>
                     <span className="timeline__dot" aria-hidden="true" />
