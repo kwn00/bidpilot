@@ -27,7 +27,10 @@
 ## 3. 누가 가입할 수 있는가
 
 - 기본 설정에서는 이메일 주소만 있으면 누구나 첫 로그인과 함께 계정이 만들어집니다. 각 계정은 행 수준 보안 때문에 자기 프로필과 관심 공고만 읽고 쓸 수 있습니다.
-- 초대한 고객만 쓰게 하려면 **Authentication → Sign In / Providers**에서 "Allow new users to sign up"을 끄고, **Authentication → Users → Invite user**로 초대하세요. 초대받지 않은 주소에는 "초대받은 이메일 주소로만 로그인할 수 있어요"가 표시됩니다.
+- 초대한 고객만 쓰게 하려면 두 가지를 함께 하세요.
+  1. Vercel 환경 변수 `BIDPILOT_SIGNUPS`를 `closed`로 두고 다시 배포합니다. 로그인 화면이 "초대받은 주소로만 로그인할 수 있다"고 안내하고, 로그인 링크는 이미 계정이 있는 주소에만 갑니다. 어떤 주소가 가입되어 있는지는 화면에 드러나지 않습니다(없는 주소에도 같은 "보냈어요" 화면).
+  2. Supabase **Authentication → Sign In / Providers**에서 "Allow new users to sign up"도 끕니다. 공개 키로 Supabase에 직접 가입하는 길까지 막습니다.
+- 고객은 **Authentication → Users → Invite user**로 초대합니다.
 - 대시보드 초대 메일의 기본 링크는 서버가 읽을 수 없는 형식(주소의 `#` 뒤 토큰)으로 도착해 바로 로그인되지 않습니다. **Invite user** 템플릿의 링크를 `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=invite`로 바꾸거나, 초대한 고객에게 `/login`에서 같은 주소로 로그인 링크를 받으라고 안내하세요.
 
 ## 4. 다른 기기에서 링크 열기 (선택)

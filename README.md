@@ -43,19 +43,20 @@ npm run dev
 | `SUPABASE_SECRET_KEY` | 서버 전용 | 수집·추출 작업의 쓰기(RLS 우회) |
 | `DATA_GO_KR_SERVICE_KEY` | 서버 전용 | 공공데이터포털 서비스키(Decoding 키) |
 | `ANTHROPIC_API_KEY` | 서버 전용 | 첨부 문서 자격요건 추출, 초안 다듬기 |
+| `CRON_SECRET` | 서버 전용 | 정기 작업 주소 잠금. Vercel이 일정 호출마다 `Authorization: Bearer` 헤더로 보내고, 없으면 작업 주소는 503으로 답하고 아무것도 실행하지 않음 |
 
-선택 변수 `BIDPILOT_AI_DAILY_LIMIT`, `BIDPILOT_WRITE_MODEL`, `BIDPILOT_EXTRACT_MODEL`, `BIDPILOT_ATTACHMENT_HOSTS`는 [`docs/SETUP.md`](docs/SETUP.md) 3장에 있습니다. 정기 작업은 Vercel Schedules의 비공개 함수로 실행되므로 `CRON_SECRET`은 쓰지 않습니다.
+선택 변수 `BIDPILOT_AI_DAILY_LIMIT`, `BIDPILOT_AI_GLOBAL_DAILY_LIMIT`, `BIDPILOT_SIGNUPS`, `BIDPILOT_WRITE_MODEL`, `BIDPILOT_EXTRACT_MODEL`, `BIDPILOT_ATTACHMENT_HOSTS`는 [`docs/SETUP.md`](docs/SETUP.md) 3장에 있습니다.
 
 데이터베이스 스키마는 `supabase/migrations/`에 있고, 번호 순서대로 적용합니다.
 
 ## 정기 작업
 
-`vercel.json`의 `schedules`에 정의되어 있고, 프로덕션 배포에서만 자동으로 실행됩니다(한국 시간).
+`vercel.json`의 `schedules`에 경로(path) 대상으로 정의되어 있고, 프로덕션 배포에서만 자동으로 실행됩니다(한국 시간). 작업 주소는 공개 주소라 `CRON_SECRET`으로 잠그고, 일정 이름 확인과 실행 단위 중복 방지(`job_claims`)를 거칩니다(`lib/jobs/schedule.ts`).
 
 | 일정 | 시각 | 라우트 | 내용 |
 | --- | --- | --- | --- |
 | `g2b-collect` | 07:10, 12:10, 17:10, 21:10 | `app/api/jobs/collect` | 최근 48시간의 용역 입찰공고(등록·변경)와 사전규격을 모아 SW 공고만 저장 |
-| `g2b-extract` | 07:40, 12:40, 17:40, 21:40 | `app/api/jobs/extract` | 마감 전 공고의 첨부(PDF, HWPX, HWP)를 읽어 참가자격을 Claude로 구조화 |
+| `g2b-extract` | 07:00~22:30, 30분마다 | `app/api/jobs/extract` | 마감이 가까운 공고부터 첨부(PDF, HWPX, HWP)를 읽어 참가자격을 Claude로 구조화(실행당 최대 40건) |
 
 실행 기록은 Supabase `collection_runs` 테이블과 Vercel 대시보드의 Schedules에서 봅니다.
 
@@ -74,7 +75,7 @@ npm run dev
 | `lib/g2b/` | 나라장터 OpenAPI 클라이언트와 수집기. API 주소와 필드 이름은 모두 `spec.ts`에 있음 |
 | `lib/extract/` | 첨부 문서(PDF, HWPX, HWP) 내려받기·읽기와 자격요건 추출 |
 | `lib/ai/` | Claude 초안·품의서 라우트의 공통 처리, 프롬프트, 사용자별 하루 한도 |
-| `lib/jobs/` | 정기 작업 라우트 공통 래퍼(`handleSchedule`) |
+| `lib/jobs/` | 정기 작업 라우트 공통 래퍼(`CRON_SECRET` 확인, 일정 이름 확인, 중복 실행 방지, `handleSchedule`) |
 | `supabase/migrations/` | Postgres 스키마와 행 수준 보안 정책 |
 | `docs/` | 실데이터 전환 설정(`SETUP.md`), 로그인 설정(`AUTH.md`), 아키텍처(`ARCHITECTURE.md`) |
 | `prototype/` | 이전 Vite 프로토타입(claude.ai 아티팩트). 디자인과 문구의 기준 |
