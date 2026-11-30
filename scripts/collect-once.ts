@@ -9,7 +9,11 @@
 // from the shell, and fills any that are missing from .env.local / .env
 // (e.g. after `vercel env pull .env.local`). Values are never printed.
 // Calls runCollect directly, so CRON_SECRET is not needed, and runs without
-// the scheduled route's time budget and deadline.
+// the scheduled route's time budget and deadline. It skips the recent-run
+// check. With 0004 applied (one 'running' row per step), it skips (exit 0,
+// "skipped") when another collect run is still in its 공고 steps; if the other
+// run is already in 사전규격, it runs and skips only the 사전규격 step that is
+// busy.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

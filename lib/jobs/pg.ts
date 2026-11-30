@@ -2,8 +2,9 @@
 //
 // The owner applies migrations by hand, so a job can meet a database where
 // the newest migration (0004: job_claims, bids_current, prune_closed_raw, the
-// 'warning' run status) is not applied yet. These helpers recognise those
-// errors so the jobs can log once and keep working.
+// 'warning' run status, one 'running' run row per job and track) is not
+// applied yet. These helpers recognise those errors so the jobs can log once
+// and keep working.
 
 export interface PgErrorLike {
   code?: string;
@@ -27,6 +28,14 @@ export function isMissingFunction(error: PgErrorLike | null | undefined): boolea
 /** A CHECK constraint rejected the row (Postgres 23514), e.g. status 'warning' before 0004. */
 export function isCheckViolation(error: PgErrorLike | null | undefined): boolean {
   return Boolean(error && (error.code === "23514" || /violates check constraint/i.test(error.message ?? "")));
+}
+
+/**
+ * A unique index rejected the row (Postgres 23505), e.g. a second 'running'
+ * collection_runs row for the same job and track (0004 collection_runs_one_running_idx).
+ */
+export function isUniqueViolation(error: PgErrorLike | null | undefined): boolean {
+  return Boolean(error && (error.code === "23505" || /duplicate key value violates unique constraint/i.test(error.message ?? "")));
 }
 
 const logged = new Set<string>();

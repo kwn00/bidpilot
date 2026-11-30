@@ -10,7 +10,7 @@ const createSupabaseSource = vi.fn<() => Promise<DataSource | null>>();
 vi.mock("./supabase", () => ({ createSupabaseSource: () => createSupabaseSource() }));
 vi.mock("next/server", () => ({ connection: async () => undefined }));
 
-const { getDataSource, getLiveSource, watchedFromAnySource } = await import("./index");
+const { getDataSource, getLiveSource, listBidsOrNull, watchedFromAnySource } = await import("./index");
 
 const LIVE_BID = { ...getDemoData().bids[0]!, id: "R26BK00012345-000", no: "R26BK00012345", source: "live" } as Bid;
 
@@ -18,6 +18,7 @@ function liveSource(over: Partial<DataSource> = {}): DataSource {
   return {
     mode: "live",
     listBids: vi.fn(async () => ({ bids: [LIVE_BID], truncated: false })),
+    hasOpenBids: vi.fn(async () => true),
     getBid: vi.fn(async (id: string) => (id === LIVE_BID.id ? LIVE_BID : null)),
     listPrespecs: vi.fn(async () => []),
     getWatchedBids: vi.fn(async (ids: readonly string[]) => ids.map((id) => ({ id, state: "open" as const, bid: LIVE_BID }))),
@@ -51,23 +52,26 @@ describe("getDataSource", () => {
     expect(createSupabaseSource).not.toHaveBeenCalled();
   });
 
-  it("uses live data when there are open notices, reusing the first list", async () => {
+  it("chooses live data with a one-row probe, leaving the list to the pages that show it", async () => {
     const live = liveSource();
     createSupabaseSource.mockResolvedValue(live);
     const ds = await getDataSource();
     expect(ds.mode).toBe("live");
+    expect(live.hasOpenBids).toHaveBeenCalledTimes(1);
+    expect(live.listBids).not.toHaveBeenCalled();
     expect((await ds.listBids()).bids[0]!.id).toBe(LIVE_BID.id);
-    expect(live.listBids).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    ["has no open notice", () => liveSource({ listBids: vi.fn(async () => ({ bids: [], truncated: false })) })],
-    ["cannot list notices", () => liveSource({ listBids: vi.fn(async () => Promise.reject(new Error("timeout"))) })],
+    ["has no open notice", () => liveSource({ hasOpenBids: vi.fn(async () => false) })],
+    ["cannot be read", () => liveSource({ hasOpenBids: vi.fn(async () => Promise.reject(new Error("timeout"))) })],
   ])("keeps the signed-in viewer and swaps only the notices when live data %s", async (_, make) => {
     const live = make();
     createSupabaseSource.mockResolvedValue(live);
     const ds = await getDataSource();
     expect(ds.mode).toBe("demo");
+    expect(live.listBids).not.toHaveBeenCalled();
+    expect(await ds.hasOpenBids()).toBe(true);
     expect((await ds.listBids()).bids.every((b) => b.source === "demo")).toBe(true);
     expect(await ds.getViewer()).toEqual({ userId: "u1", email: "a@example.com" });
     expect((await ds.getProfile()).profile.companyName).toBe("우리 회사");
@@ -91,9 +95,21 @@ describe("getDataSource", () => {
   });
 });
 
+describe("listBidsOrNull", () => {
+  it("passes the list through, and turns a failed read into null without switching the source", async () => {
+    const live = liveSource({ listBids: vi.fn(async () => Promise.reject(new Error("statement timeout"))) });
+    createSupabaseSource.mockResolvedValue(live);
+    const ds = await getDataSource();
+    expect(ds.mode).toBe("live");
+    expect(await listBidsOrNull(ds, "today")).toBeNull();
+    expect(console.error).toHaveBeenCalledWith("[today] notices unavailable:", "statement timeout");
+    expect(await listBidsOrNull(liveSource(), "today")).toEqual({ bids: [LIVE_BID], truncated: false });
+  });
+});
+
 describe("getLiveSource", () => {
   it("never answers with demo notices", async () => {
-    createSupabaseSource.mockResolvedValue(liveSource({ listBids: vi.fn(async () => ({ bids: [], truncated: false })) }));
+    createSupabaseSource.mockResolvedValue(liveSource({ hasOpenBids: vi.fn(async () => false) }));
     const live = await getLiveSource();
     expect(await live!.getBid("b01")).toBeNull();
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");

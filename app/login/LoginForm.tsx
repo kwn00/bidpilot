@@ -46,7 +46,11 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
           <li>링크는 이 브라우저에서 열어 주세요. 다른 기기나 브라우저에서 열면 로그인되지 않을 수 있어요.</li>
           <li>링크는 한 번만 쓸 수 있고, 보낸 뒤 1시간이 지나면 만료돼요.</li>
           {inviteOnly ? (
-            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 그래도 없다면 아직 초대받지 않은 주소일 수 있으니 관리자에게 초대를 요청해 주세요.</li>
+            <>
+              {/* The action answers "sent" to a too-early resend as well (actions.ts), so say what that means. */}
+              <li>같은 주소로 1분 안에 다시 요청하면 새 메일이 가지 않아요. 앞서 받은 메일의 링크를 쓰거나 잠시 뒤 다시 요청해 주세요.</li>
+              <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 그래도 없다면 아직 초대받지 않은 주소일 수 있으니 관리자에게 초대를 요청해 주세요.</li>
+            </>
           ) : (
             <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요.</li>
           )}

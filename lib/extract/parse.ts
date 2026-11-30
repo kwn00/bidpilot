@@ -30,7 +30,7 @@ export type Detected = DocKind | "zip" | "cfb" | "hwp3" | "html" | "unknown";
 
 export type ParseResult =
   | { ok: true; kind: DocKind; text: string; chars: number; cut: boolean }
-  | { ok: false; status: "unsupported" | "failed"; kind?: DocKind; error: string };
+  | { ok: false; status: "unsupported" | "failed"; kind?: DocKind; error: string; transient?: boolean };
 
 const startsWith = (b: Uint8Array, sig: readonly number[], at = 0) => sig.every((v, i) => b[at + i] === v);
 
@@ -221,7 +221,8 @@ export async function parseDocument(bytes: Uint8Array, contentType?: string | nu
     case "hwp3":
       return { ok: false, status: "unsupported", error: "HWP 3.0 문서는 읽지 않음" };
     case "html":
-      return { ok: false, status: "failed", error: "파일 대신 웹 페이지를 받음(오류 또는 로그인 페이지)" };
+      // Often a maintenance or error page of the file server: worth another try later.
+      return { ok: false, status: "failed", error: "파일 대신 웹 페이지를 받음(오류 또는 로그인 페이지)", transient: true };
     default:
       return { ok: false, status: "unsupported", error: "알 수 없는 파일 형식" };
   }

@@ -45,15 +45,25 @@ describe("openBids", () => {
     expect(list).toEqual({ bids: [], truncated: false });
   });
 
-  it("keeps notices closed less than a day ago and drops older ones", () => {
+  it("lists no notice that already closed, so none takes a slot", () => {
     const list = openBids(
       [
-        bid("A", "000", { closeAt: "2026-11-29T04:00:00Z" }), // 23h ago
-        bid("B", "000", { closeAt: "2026-11-29T02:00:00Z" }), // 25h ago
+        bid("A", "000", { closeAt: "2026-11-30T02:59:00Z" }), // a minute ago
+        bid("B", "000", { closeAt: "2026-11-29T04:00:00Z" }), // 23h ago
+        bid("C", "000", { closeAt: "2026-11-30T03:00:00Z" }), // now
+        bid("D", "000", { closeAt: "2026-12-01T03:00:00Z" }),
       ],
       NOW,
+      2,
     );
-    expect(list.bids.map((b) => b.no)).toEqual(["A"]);
+    expect(list).toMatchObject({ truncated: false });
+    expect(list.bids.map((b) => b.no)).toEqual(["C", "D"]);
+  });
+
+  it("lets a newer 차수 that already closed hide an earlier open one", () => {
+    // 변경공고 moved the deadline earlier, and it has passed.
+    const list = openBids([bid("A", "000"), bid("A", "001", { closeAt: "2026-11-30T01:00:00Z" })], NOW);
+    expect(list.bids).toEqual([]);
   });
 
   it("sorts by deadline, soonest first, then by id", () => {

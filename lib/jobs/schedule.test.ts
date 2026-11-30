@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import { resetLogOnce } from "./pg";
-import { safeEqual, scheduledJob, type JobResult } from "./schedule";
+import { safeEqual, scheduledJob, STALE_OCCURRENCE_MINUTES, type JobResult } from "./schedule";
 
 const SECRET = "test-cron-secret-0123456789abcdef";
+const SCHEDULED_AT = "2026-11-30T22:10:00.000Z";
+/** The handler's clock: a few minutes into the 15-minute jitter window of SCHEDULED_AT. */
+const DELIVERED = Date.parse(SCHEDULED_AT) + 4 * 60_000;
 
-function dispatchHeaders(name: string, executionId = "exec-1"): Record<string, string> {
+function dispatchHeaders(name: string, executionId = "exec-1", scheduledAt = SCHEDULED_AT): Record<string, string> {
   return {
     "ce-specversion": "1.0",
     "ce-type": "com.vercel.schedule.v1beta",
     "ce-source": "vercel-schedules",
     "ce-id": executionId,
-    "ce-vssscheduledat": "2026-11-30T22:10:00.000Z",
+    "ce-vssscheduledat": scheduledAt,
     "ce-vssscheduleid": "sch_1",
     "ce-vssschedulename": name,
     "ce-vssnamespace": "default",
@@ -49,14 +52,15 @@ function claimsDb(opts: { error?: { code?: string; message: string } } = {}) {
   return db as unknown as AdminClient;
 }
 
-function job(result: JobResult = { ok: true, message: "done" }, db: AdminClient | null = claimsDb()) {
+function job(result: JobResult = { ok: true, message: "done" }, db: AdminClient | null = claimsDb(), now = DELIVERED) {
   const run = vi.fn(async () => result);
   const lines: string[] = [];
-  const handler = scheduledJob("collect", "g2b-collect", run, { db: () => db, log: (l) => lines.push(l) });
+  const handler = scheduledJob("collect", "g2b-collect", run, { db: () => db, log: (l) => lines.push(l), now: () => now });
   return { handler, run, lines };
 }
 
-const authed = (name = "g2b-collect", id?: string) => request({ ...dispatchHeaders(name, id), authorization: `Bearer ${SECRET}` });
+const authed = (name = "g2b-collect", id?: string, scheduledAt?: string) =>
+  request({ ...dispatchHeaders(name, id, scheduledAt), authorization: `Bearer ${SECRET}` });
 
 describe("scheduledJob", () => {
   const saved = process.env.CRON_SECRET;
@@ -115,6 +119,39 @@ describe("scheduledJob", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it("skips an occurrence delivered over 20 minutes late (a backlog after an outage) without claiming it", async () => {
+    const claimed: string[] = [];
+    const inner = claimsDb() as unknown as { from: (table: string) => unknown };
+    const db = {
+      from(table: string) {
+        claimed.push(table);
+        return inner.from(table);
+      },
+    } as unknown as AdminClient;
+    const { handler, run, lines } = job(undefined, db, Date.parse(SCHEDULED_AT) + (STALE_OCCURRENCE_MINUTES + 5) * 60_000);
+    const res = await handler(authed("g2b-collect", "backlog-1"));
+    expect(res.status).toBe(200);
+    expect(run).not.toHaveBeenCalled();
+    expect(claimed).toEqual([]);
+    expect(lines.join("\n")).toContain('skipped execution backlog-1 of "g2b-collect": scheduled for 2026-11-30T22:10:00.000Z, 25 minutes ago');
+  });
+
+  it("runs an occurrence within the jitter window, a manual invoke (scheduledAt = now) and one a little in the future", async () => {
+    const late = job(undefined, claimsDb(), Date.parse(SCHEDULED_AT) + 16 * 60_000);
+    expect((await late.handler(authed("g2b-collect", "jitter"))).status).toBe(200);
+    expect(late.run).toHaveBeenCalledTimes(1);
+
+    // A Run Schedule / `vercel schedules invoke` dispatch: assumed to carry the time of the invoke.
+    const invokedAt = Date.parse("2026-12-01T05:33:12.345Z");
+    const manual = job(undefined, claimsDb(), invokedAt + 2_000);
+    expect((await manual.handler(authed("g2b-collect", "manual", new Date(invokedAt).toISOString()))).status).toBe(200);
+    expect(manual.run).toHaveBeenCalledTimes(1);
+
+    const skewed = job(undefined, claimsDb(), Date.parse(SCHEDULED_AT) - 60_000);
+    expect((await skewed.handler(authed("g2b-collect", "early"))).status).toBe(200);
+    expect(skewed.run).toHaveBeenCalledTimes(1);
+  });
+
   it("runs without the claim when job_claims is missing (0004 not applied), logging once", async () => {
     const { handler, run, lines } = job(undefined, claimsDb({ error: { code: "PGRST205", message: "Could not find the table 'public.job_claims' in the schema cache" } }));
     expect((await handler(authed("g2b-collect", "a"))).status).toBe(200);
@@ -137,7 +174,7 @@ describe("scheduledJob", () => {
 
     const throwing = scheduledJob("collect", "g2b-collect", async () => {
       throw new Error("boom");
-    }, { db: () => null, log: () => {} });
+    }, { db: () => null, log: () => {}, now: () => DELIVERED });
     expect((await throwing(authed())).status).toBe(500);
   });
 });

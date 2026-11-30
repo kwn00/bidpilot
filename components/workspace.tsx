@@ -7,6 +7,7 @@ import { CREDIT_GRADES, regionOf } from "@/lib/domain/match";
 import { kstParts } from "@/lib/domain/format";
 import { saveProfile as saveProfileAction, toggleWatch as toggleWatchAction } from "@/lib/data/actions";
 import { useToast } from "./app-context";
+import { WATCH_KEYS, isWatchKey, readVisitorWatchlist, writeVisitorWatch, type KeyValueStore, type WatchView } from "./watch-store";
 
 // The viewer's workspace: their company profile and watched notices.
 //
@@ -16,8 +17,12 @@ import { useToast } from "./app-context";
 // - Visitor: kept in this browser (localStorage), or for this visit only when
 //   storage is blocked. The demo profile is never stored: until the visitor
 //   saves their own, it comes from the server on every load so its dates stay
-//   current. Stored data is normalized before use, since it may come from an
-//   older version or be edited by hand.
+//   current. Watched ids are stored by the notice's origin, live or demo, not
+//   by the page's mode (see watch-store.ts), so a live watchlist survives a
+//   page that shows demo notices for a while. Stored data is normalized
+//   before use, since it may come from an older version or be edited by hand.
+//   visitorWorkspace and visitorToggle are the provider's steps for this,
+//   kept pure so they are unit-tested over an in-memory store.
 
 export type StoreMode = "loading" | "account" | "browser" | "session";
 
@@ -41,8 +46,22 @@ interface WorkspaceValue extends WorkspaceInit {
 }
 
 const PROFILE_KEY = "bidpilot.profile.v1";
-const watchKey = (mode: DataMode) => `bidpilot.watchlist.${mode}.v1`;
-const ALL_KEYS = [PROFILE_KEY, watchKey("demo"), watchKey("live")];
+const ALL_KEYS = [PROFILE_KEY, WATCH_KEYS.live, WATCH_KEYS.demo];
+
+/** window.localStorage, or a store that holds nothing when even reading it throws. */
+function browserStore(): KeyValueStore {
+  try {
+    return window.localStorage;
+  } catch {
+    return {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("storage unavailable");
+      },
+      removeItem: () => undefined,
+    };
+  }
+}
 
 // ---- normalizing stored data ---------------------------------------------------
 
@@ -103,13 +122,9 @@ export function normalizeProfile(v: unknown, demo: Profile): Profile | null {
   };
 }
 
-export function normalizeWatchlist(v: unknown): string[] | null {
-  return Array.isArray(v) ? strs(v) : null;
-}
-
-function readJson(key: string): unknown {
+function readJson(store: KeyValueStore, key: string): unknown {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = store.getItem(key);
     return raw ? (JSON.parse(raw) as unknown) : null;
   } catch {
     return null;
@@ -159,6 +174,38 @@ function adopt(cur: WorkspaceInit, next: WorkspaceInit): WorkspaceInit {
   return { profile, watchlist, customized: next.customized };
 }
 
+/** The list with `bidId` added, or taken out when it was there (`had`). */
+function toggleId(list: readonly string[], bidId: string): { list: string[]; had: boolean } {
+  const had = list.includes(bidId);
+  return { list: had ? list.filter((x) => x !== bidId) : [...list, bidId], had };
+}
+
+/**
+ * A visitor's workspace as this browser stored it: the saved profile (else the
+ * demo profile) and the watched ids the page shows (see watch-store.ts), with
+ * `cur`'s list standing in when nothing is stored.
+ */
+export function visitorWorkspace(store: KeyValueStore, view: WatchView, cur: WorkspaceInit, demoProfile: Profile): WorkspaceInit {
+  const profile = normalizeProfile(readJson(store, PROFILE_KEY), demoProfile);
+  const watchlist = readVisitorWatchlist(store, view, cur.watchlist);
+  return { profile: profile ?? demoProfile, customized: profile !== null, watchlist: watchlist ?? cur.watchlist };
+}
+
+/**
+ * A visitor's click on a notice's bookmark: the new workspace, whether it was
+ * watched before, and whether the browser kept the change (false: for this
+ * visit only).
+ */
+export function visitorToggle(
+  store: KeyValueStore,
+  view: WatchView,
+  cur: WorkspaceInit,
+  bidId: string,
+): { next: WorkspaceInit; had: boolean; stored: boolean } {
+  const { list, had } = toggleId(cur.watchlist, bidId);
+  return { next: { ...cur, watchlist: list }, had, stored: writeVisitorWatch(store, view, list, bidId) };
+}
+
 const SAVE_FAILED = "프로필을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 const WATCH_FAILED = "관심 공고를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 
@@ -171,12 +218,15 @@ export function WorkspaceProvider({
   demoProfile,
   signedIn,
   mode,
+  liveAvailable,
   children,
 }: {
   init: WorkspaceInit;
   demoProfile: Profile;
   signedIn: boolean;
   mode: DataMode;
+  /** Supabase is configured (see WatchView). */
+  liveAvailable: boolean;
   children: ReactNode;
 }) {
   const notify = useToast();
@@ -202,24 +252,15 @@ export function WorkspaceProvider({
   // it), and follow changes made in other tabs.
   useEffect(() => {
     if (signedIn) return;
-    const load = () => {
-      const cur = wsRef.current;
-      const profile = normalizeProfile(readJson(PROFILE_KEY), demoRef.current);
-      const watchlist = normalizeWatchlist(readJson(watchKey(mode)));
-      commit({
-        profile: profile ?? demoRef.current,
-        customized: profile !== null,
-        watchlist: watchlist ?? cur.watchlist,
-      });
-    };
+    const load = () => commit(visitorWorkspace(browserStore(), { mode, liveAvailable }, wsRef.current, demoRef.current));
     load();
     setStore(storageWorks() ? "browser" : "session");
     const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === PROFILE_KEY || e.key === watchKey(mode)) load();
+      if (e.key === null || e.key === PROFILE_KEY || isWatchKey(e.key)) load();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [signedIn, mode, commit]);
+  }, [signedIn, mode, liveAvailable, commit]);
 
   // Signed in: adopt the server's copy when the layout re-renders with a new
   // one (after revalidation), unless a change of ours is still in flight.
@@ -232,15 +273,19 @@ export function WorkspaceProvider({
   const toggleWatch = useCallback(
     (bidId: string) => {
       const cur = wsRef.current;
-      const had = cur.watchlist.includes(bidId);
-      const list = had ? cur.watchlist.filter((x) => x !== bidId) : [...cur.watchlist, bidId];
-      commit({ ...cur, watchlist: list });
-      notify(had ? "관심 공고에서 뺐어요." : "관심 공고에 담았어요.");
+      const announce = (had: boolean) => notify(had ? "관심 공고에서 뺐어요." : "관심 공고에 담았어요.");
 
       if (!signedIn) {
-        if (!writeJson(watchKey(mode), list)) setStore("session");
+        const { next, had, stored } = visitorToggle(browserStore(), { mode, liveAvailable }, cur, bidId);
+        commit(next);
+        announce(had);
+        if (!stored) setStore("session");
         return;
       }
+
+      const { list, had } = toggleId(cur.watchlist, bidId);
+      commit({ ...cur, watchlist: list });
+      announce(had);
 
       // Only the latest click on a notice decides what the list shows.
       const seq = (watchSeq.current.get(bidId) ?? 0) + 1;
@@ -274,7 +319,7 @@ export function WorkspaceProvider({
           pending.current -= 1;
         });
     },
-    [signedIn, mode, commit, notify],
+    [signedIn, mode, liveAvailable, commit, notify],
   );
 
   const saveProfile = useCallback(

@@ -2,15 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bidToRow, prespecToRow, toJson } from "../db/mappers";
 import { getDemoData } from "../demo";
 import { fakeSupabase, type FakeCall, type FakeResult } from "../supabase/fake";
+import { fakePostgrest, type PgCall } from "./fake-postgrest";
 
 const createClient = vi.fn();
 vi.mock("../supabase/server", () => ({ createClient: () => createClient() }));
 
 const { createSupabaseSource } = await import("./supabase");
-const { LIST_LIMIT } = await import("./source");
+const { CLOSED_GRACE_MS, LIST_LIMIT } = await import("./source");
 
 const demo = getDemoData(new Date());
-const bidRows = demo.bids.slice(0, 3).map((b) => ({ ...bidToRow(b), collected_at: b.postedAt }));
+const bidRows = demo.bids.slice(0, 3).map((b) => ({ ...bidToRow(b), is_sw: true, collected_at: b.postedAt }));
 const prespecRows = demo.prespecs.slice(0, 2).map((p) => ({ ...prespecToRow(p), collected_at: p.postedAt }));
 
 /** fakeSupabase has no `.in()`: record it as an "eq" filter on `in:<column>`. */
@@ -37,6 +38,25 @@ function answer(call: FakeCall): FakeResult {
 
 beforeEach(() => createClient.mockReset());
 
+const HOUR = 3_600_000;
+const inHours = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
+
+/** `n` open notices (one 차수 each) closing an hour apart from `fromHours` on. */
+function manyRows(n: number, over: (i: number) => Partial<(typeof bidRows)[number]> = () => ({}), fromHours = 1) {
+  return Array.from({ length: n }, (_, i) => {
+    const no = `R26BK${String(i).padStart(8, "0")}`;
+    return { ...bidRows[0]!, id: `${no}-000`, bid_no: no, bid_ord: "000", notice_kind: "등록공고", close_at: inHours(fromHours + i), ...over(i) };
+  });
+}
+const current = <R extends object>(rows: R[]) => rows.map((r) => ({ ...r, cancelled: false }));
+
+async function listWith(db: ReturnType<typeof fakePostgrest>) {
+  createClient.mockResolvedValue(db.client);
+  return (await createSupabaseSource())!.listBids();
+}
+
+const filter = (call: PgCall, op: string, column?: string) => call.filters.find((f) => f[0] === op && (column === undefined || f[1] === column));
+
 describe("createSupabaseSource", () => {
   it("returns null when Supabase is not configured", async () => {
     createClient.mockResolvedValue(null);
@@ -44,8 +64,8 @@ describe("createSupabaseSource", () => {
   });
 
   it("lists the current 차수 of open notices from bids_current, closing soonest first, with list columns only", async () => {
-    const fake = fakeSupabase({ handle: answer });
-    createClient.mockResolvedValue(fake.client);
+    const db = fakePostgrest({ tables: { bids_current: current(bidRows) } });
+    createClient.mockResolvedValue(db.client);
     const ds = (await createSupabaseSource())!;
     const { bids, truncated } = await ds.listBids();
     expect(ds.mode).toBe("live");
@@ -53,85 +73,212 @@ describe("createSupabaseSource", () => {
     expect(bids.map((b) => b.id).sort()).toEqual(bidRows.map((r) => r.id).sort());
     expect(bids.every((b) => b.source === "live" && b.summary === "" && b.scope.length === 0)).toBe(true);
     for (let i = 1; i < bids.length; i++) expect(Date.parse(bids[i - 1]!.closeAt)).toBeLessThanOrEqual(Date.parse(bids[i]!.closeAt));
-    const call = fake.calls[0]!;
+    const call = db.calls[0]!;
     expect(call.table).toBe("bids_current");
     expect(call.columns).not.toMatch(/\braw\b|extraction_meta|summary|scope|attachments|notice_url|\*/);
     expect(call.columns).toMatch(/\brequirements\b/);
-    const gte = call.filters.find((f) => f[0] === "gte")!;
-    expect(gte[1]).toBe("close_at");
-    expect(Date.now() - Date.parse(String(gte[2]))).toBeGreaterThan(86_000_000);
+    expect(call.count).toBe("exact");
+    // Open notices only: one that closed no page shows must not take a slot.
+    const since = Date.now() - Date.parse(String(filter(call, "gte", "close_at")![2]));
+    expect(since).toBeGreaterThanOrEqual(0);
+    expect(since).toBeLessThan(60_000);
     expect(call.filters).toContainEqual(["eq", "cancelled", false]);
     expect(call.filters).toContainEqual(["eq", "is_sw", true]);
     expect(call.filters).toContainEqual(["order", "close_at", { ascending: true }]);
     expect(call.filters).toContainEqual(["order", "id", { ascending: true }]);
-    expect(call.filters).toContainEqual(["limit", LIST_LIMIT + 1]);
+    expect(call.filters).toContainEqual(["range", 0, LIST_LIMIT - 1]);
+  });
+
+  it("gives no slot to a notice that already closed, though bids_current still holds it for a day", async () => {
+    const rows = manyRows(3, (i) => (i === 0 ? { close_at: inHours(-2) } : {}));
+    const { bids } = await listWith(fakePostgrest({ tables: { bids_current: current(rows) } }));
+    expect(bids.map((b) => b.id)).toEqual([rows[1]!.id, rows[2]!.id]);
   });
 
   it("leaves rows the collector marked not-SW out of the feed, but still opens and resolves them by id", async () => {
-    // The fake does not evaluate filters; answer as PostgREST would for is_sw = true.
     const notSw = { ...bidRows[1]!, is_sw: false };
     const rows = [{ ...bidRows[0]!, is_sw: true }, notSw];
-    const swOnly = (c: FakeCall) => (c.filters.some((f) => f[0] === "eq" && f[1] === "is_sw" && f[2] === true) ? rows.filter((r) => r.is_sw) : rows);
-    const fake = withIn(
-      fakeSupabase({
-        handle: (c) => {
-          if (c.table === "bids_current") return { data: swOnly(c).map((r) => ({ ...r, cancelled: false })), error: null };
-          if (c.table === "bids" && c.single) return { data: rows.find((r) => c.filters.some((f) => f[1] === "id" && f[2] === r.id)) ?? null, error: null };
-          if (c.table === "bids") {
-            const ids = inFilter(c, "id");
-            const nos = inFilter(c, "bid_no");
-            return { data: swOnly(c).filter((r) => (ids ? ids.includes(r.id) : nos ? nos.includes(r.bid_no) : true)), error: null };
-          }
-          return answer(c);
-        },
-      }),
-    );
-    createClient.mockResolvedValue(fake.client);
+    const db = fakePostgrest({ tables: { bids_current: current(rows), bids: rows } });
+    createClient.mockResolvedValue(db.client);
     const ds = (await createSupabaseSource())!;
     expect((await ds.listBids()).bids.map((b) => b.id)).toEqual([bidRows[0]!.id]);
     expect((await ds.getBid(notSw.id))?.id).toBe(notSw.id);
     expect((await ds.getWatchedBids([notSw.id]))[0]).toMatchObject({ id: notSw.id, state: "open" });
   });
 
-  it("reports a cut list when more notices are open than the limit", async () => {
-    const many = Array.from({ length: LIST_LIMIT + 1 }, (_, i) => ({
-      ...bidRows[0]!,
-      id: `R26BK${String(i).padStart(8, "0")}-000`,
-      bid_no: `R26BK${String(i).padStart(8, "0")}`,
-      cancelled: false,
-    }));
-    const fake = fakeSupabase({ handle: (c) => (c.table === "bids_current" ? { data: many, error: null } : answer(c)) });
-    createClient.mockResolvedValue(fake.client);
-    const { bids, truncated } = await (await createSupabaseSource())!.listBids();
-    expect(bids).toHaveLength(LIST_LIMIT);
+  it("reports a cut list although Supabase's Max rows (1,000) never returns a row past the limit", async () => {
+    const over = fakePostgrest({ tables: { bids_current: current(manyRows(LIST_LIMIT + 500)) } });
+    const cut = await listWith(over);
+    expect(over.calls[0]!.returned).toBe(LIST_LIMIT);
+    expect(cut.bids).toHaveLength(LIST_LIMIT);
+    expect(cut.truncated).toBe(true);
+    // The ones kept close soonest.
+    expect(cut.bids.at(-1)!.id).toBe(`R26BK${String(LIST_LIMIT - 1).padStart(8, "0")}-000`);
+
+    const exact = await listWith(fakePostgrest({ tables: { bids_current: current(manyRows(LIST_LIMIT)) } }));
+    expect(exact.bids).toHaveLength(LIST_LIMIT);
+    expect(exact.truncated).toBe(false);
+  });
+
+  it("reports a cut list when the owner set Max rows below the limit", async () => {
+    const { bids, truncated } = await listWith(fakePostgrest({ maxRows: 400, tables: { bids_current: current(manyRows(600)) } }));
+    expect(bids).toHaveLength(400);
     expect(truncated).toBe(true);
+    const all = await listWith(fakePostgrest({ maxRows: 400, tables: { bids_current: current(manyRows(400)) } }));
+    expect(all).toMatchObject({ truncated: false });
   });
 
   it("falls back to the older bids query, logging once, while 0004 is not applied", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const missingView = (c: FakeCall): FakeResult =>
-      c.table === "bids_current"
-        ? { data: null, error: { code: "PGRST205", message: "Could not find the table 'public.bids_current' in the schema cache" } }
-        : answer(c);
     for (let run = 0; run < 2; run++) {
-      const fake = fakeSupabase({ handle: missingView });
-      createClient.mockResolvedValue(fake.client);
-      const { bids } = await (await createSupabaseSource())!.listBids();
+      const db = fakePostgrest({ tables: { bids: bidRows } });
+      const { bids, truncated } = await listWith(db);
       expect(bids).toHaveLength(bidRows.length);
-      const legacy = fake.calls[1]!;
+      expect(truncated).toBe(false);
+      const legacy = db.calls[1]!;
       expect(legacy.table).toBe("bids");
+      expect(legacy.count).toBe("exact");
       expect(legacy.filters).toContainEqual(["order", "close_at", { ascending: true }]);
       expect(legacy.filters).toContainEqual(["eq", "is_sw", true]);
+      expect(legacy.filters).toContainEqual(["range", 0, 999]);
+      // 차수 that closed in the last day are read, so they can still hide an earlier one.
+      const window = Date.now() - Date.parse(String(filter(legacy, "gte", "close_at")![2]));
+      expect(window).toBeGreaterThanOrEqual(CLOSED_GRACE_MS);
+      expect(window).toBeLessThan(CLOSED_GRACE_MS + 60_000);
     }
     expect(warn.mock.calls.filter((c) => String(c[0]).includes("bids_current"))).toHaveLength(1);
     warn.mockRestore();
   });
 
-  it("throws with the database message when a list query fails", async () => {
-    const fake = fakeSupabase({ handle: () => ({ data: null, error: { code: "42501", message: "permission denied" } }) });
-    createClient.mockResolvedValue(fake.client);
+  it("reads the older query in pages under Max rows, so a later 차수 on the second page still wins", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // 800 공고번호, each amended: 차수 001 moved the deadline 900 hours later,
+    // so most 001 rows sort after the first 1,000 rows.
+    const first = manyRows(800);
+    const amended = first.map((r) => ({ ...r, id: `${r.bid_no}-001`, bid_ord: "001", notice_kind: "변경공고", close_at: inHours(901 + Number(r.bid_no.slice(5))) }));
+    const db = fakePostgrest({ tables: { bids: [...first, ...amended] } });
+    const { bids, truncated } = await listWith(db);
+    expect(db.calls.slice(1).map((c) => filter(c, "range")!.slice(1))).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+    expect(bids).toHaveLength(800);
+    expect(bids.every((b) => b.ord === "001")).toBe(true);
+    expect(truncated).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("follows the rows actually returned when Max rows is lower than a page, and reports a cut", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = fakePostgrest({ maxRows: 300, tables: { bids: manyRows(700) } });
+    const all = await listWith(db);
+    expect(all.bids).toHaveLength(700);
+    expect(all.truncated).toBe(false);
+    expect(db.calls.slice(1).map((c) => filter(c, "range")![1])).toEqual([0, 300, 600]);
+
+    // More rows than the older query reads at most (2 × LIST_LIMIT): cut.
+    const big = await listWith(fakePostgrest({ tables: { bids: manyRows(2 * LIST_LIMIT + 10) } }));
+    expect(big.bids).toHaveLength(LIST_LIMIT);
+    expect(big.truncated).toBe(true);
+    // More open 공고번호 than LIST_LIMIT, all read: cut too.
+    const wide = await listWith(fakePostgrest({ tables: { bids: manyRows(LIST_LIMIT + 10) } }));
+    expect(wide.bids).toHaveLength(LIST_LIMIT);
+    expect(wide.truncated).toBe(true);
+    vi.restoreAllMocks();
+  });
+
+  it("lists no notice whose latest 차수 already closed, on the older query too", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const [open] = manyRows(1);
+    // 차수 001 moved the deadline earlier, and it passed two hours ago.
+    const closedLater = { ...open!, id: `${open!.bid_no}-001`, bid_ord: "001", close_at: inHours(-2) };
+    const { bids } = await listWith(fakePostgrest({ tables: { bids: [open!, closedLater] } }));
+    expect(bids).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it("probes for one open notice with the feed's filters, without listing them", async () => {
+    const db = fakePostgrest({ tables: { bids_current: current(manyRows(5)) } });
+    createClient.mockResolvedValue(db.client);
     const ds = (await createSupabaseSource())!;
-    await expect(ds.listBids()).rejects.toThrow(/bids_current 조회 실패: permission denied/);
+    expect(await ds.hasOpenBids()).toBe(true);
+    const probe = db.calls[0]!;
+    expect(probe).toMatchObject({ table: "bids_current", columns: "id", returned: 1 });
+    expect(probe.filters).toContainEqual(["limit", 1]);
+    expect(probe.filters).toContainEqual(["eq", "is_sw", true]);
+    expect(probe.filters).toContainEqual(["eq", "cancelled", false]);
+    expect(Date.now() - Date.parse(String(filter(probe, "gte", "close_at")![2]))).toBeLessThan(60_000);
+
+    const closedOnly = fakePostgrest({ tables: { bids_current: current(manyRows(2, () => ({ close_at: inHours(-3) }))) } });
+    createClient.mockResolvedValue(closedOnly.client);
+    expect(await (await createSupabaseSource())!.hasOpenBids()).toBe(false);
+  });
+
+  it("probes the bids table while 0004 is not applied, and throws when the probe fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const legacy = fakePostgrest({ tables: { bids: manyRows(2) } });
+    createClient.mockResolvedValue(legacy.client);
+    expect(await (await createSupabaseSource())!.hasOpenBids()).toBe(true);
+    // A few open rows that are not 취소공고, then the 차수 of their 공고번호; never the list.
+    expect(legacy.calls.map((c) => c.table)).toEqual(["bids_current", "bids", "bids"]);
+    const [, probe, ords] = legacy.calls;
+    expect(probe!.columns).not.toMatch(/requirements|title/);
+    expect(probe!.filters).toContainEqual(["eq", "is_sw", true]);
+    expect(probe!.filters).toContainEqual(["or", "notice_kind.is.null,notice_kind.not.like.*취소*"]);
+    expect(filter(probe!, "limit")![1]).toBeLessThanOrEqual(20);
+    expect(filter(ords!, "in", "bid_no")![2]).toEqual(manyRows(2).map((r) => r.bid_no));
+    expect(Date.now() - CLOSED_GRACE_MS - Date.parse(String(filter(ords!, "gte", "close_at")![2]))).toBeLessThan(60_000);
+
+    const down = fakePostgrest({ tables: {}, errors: { bids_current: { code: "57014", message: "canceling statement due to statement timeout" } } });
+    createClient.mockResolvedValue(down.client);
+    await expect((await createSupabaseSource())!.hasOpenBids()).rejects.toThrow(/statement timeout/);
+    vi.restoreAllMocks();
+  });
+
+  describe("before 0004, the probe agrees with the list", () => {
+    /** hasOpenBids() and listBids() on the same pre-0004 rows. */
+    async function both(rows: ReturnType<typeof manyRows>) {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const db = fakePostgrest({ tables: { bids: rows } });
+      createClient.mockResolvedValue(db.client);
+      const ds = (await createSupabaseSource())!;
+      const out = { probe: await ds.hasOpenBids(), listed: (await ds.listBids()).bids.length, calls: db.calls.length };
+      vi.restoreAllMocks();
+      return out;
+    }
+    const cancelledAs = (r: ReturnType<typeof manyRows>[number]) => ({ ...r, id: `${r.bid_no}-001`, bid_ord: "001", notice_kind: "취소공고" });
+
+    it("finds nothing when every open notice is cancelled, with or without its earlier 차수", async () => {
+      // Only the 취소공고 rows were collected.
+      expect(await both(manyRows(3).map(cancelledAs))).toMatchObject({ probe: false, listed: 0 });
+      // The usual case: the 등록공고 (000) is still open, and the 취소공고 (001) is its latest 차수.
+      const rows = manyRows(3);
+      expect(await both([...rows, ...rows.map(cancelledAs)])).toMatchObject({ probe: false, listed: 0 });
+    });
+
+    it("finds nothing when a newer 차수 that already closed replaced every open one", async () => {
+      const rows = manyRows(3);
+      const closed = rows.map((r) => ({ ...r, id: `${r.bid_no}-001`, bid_ord: "001", notice_kind: "변경공고", close_at: inHours(-2) }));
+      expect(await both([...rows, ...closed])).toMatchObject({ probe: false, listed: 0 });
+      // A null notice_kind is not a 취소공고.
+      expect(await both(manyRows(1, () => ({ notice_kind: null })))).toMatchObject({ probe: true, listed: 1 });
+    });
+
+    it("reads the list itself only when every row it checked was replaced", async () => {
+      // 25 notices closing soonest are each replaced by a closed 차수; one open notice closes after them.
+      const replaced = manyRows(25);
+      const closed = replaced.map((r) => ({ ...r, id: `${r.bid_no}-001`, bid_ord: "001", close_at: inHours(-1) }));
+      const later = manyRows(1, () => ({ id: "R26BK99999999-000", bid_no: "R26BK99999999" }), 500);
+      const out = await both([...replaced, ...closed, ...later]);
+      expect(out).toMatchObject({ probe: true, listed: 1 });
+      const none = await both([...replaced, ...closed]);
+      expect(none).toMatchObject({ probe: false, listed: 0 });
+    });
+  });
+
+  it("throws with the database message when a list query fails", async () => {
+    const db = fakePostgrest({ tables: {}, errors: { bids_current: { code: "42501", message: "permission denied" } } });
+    await expect(listWith(db)).rejects.toThrow(/bids_current 조회 실패: permission denied/);
   });
 
   it("reads watched notices by id, with the newest 차수 of each 공고번호", async () => {

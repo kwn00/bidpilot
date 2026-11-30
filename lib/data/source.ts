@@ -47,9 +47,11 @@ export interface DataSource {
   /** Where the notices come from (shown as 실데이터 / 가상 데이터). */
   mode: DataMode;
   /**
-   * Open notices, one per 공고번호 (its latest 차수): closeAt >= now − 1 day,
-   * cancelled notices left out, closing soonest first (then by id), at most
-   * LIST_LIMIT, with `truncated` set when more exist.
+   * Open notices, one per 공고번호 (its latest 차수): closeAt >= now, cancelled
+   * notices left out, closing soonest first (then by id), at most LIST_LIMIT
+   * (fewer when the Supabase API's Max Rows is set lower), with `truncated`
+   * set when more exist. Notices that already closed take no slot: no list
+   * shows them (a watched one is read with getWatchedBids()).
    *
    * Rows are trimmed for lists and the in-browser eligibility match (see
    * listBid in open-bids.ts): summary, scope, attachments, price details,
@@ -57,6 +59,13 @@ export interface DataSource {
    * 업종 are empty. Read the whole notice with getBid().
    */
   listBids(): Promise<BidList>;
+  /**
+   * Whether listBids() would list at least one notice, answered from a
+   * one-row query (getDataSource() asks this on every request to choose the
+   * mode, so it must stay cheap; before 0004 is applied, Supabase answers it
+   * from a few small reads). Throws when the store cannot be read.
+   */
+  hasOpenBids(): Promise<boolean>;
   /** Any notice by id, open or closed, in full; null when unknown. Throws when the store cannot be read. */
   getBid(id: string): Promise<Bid | null>;
   /** Pre-specs still relevant to the lists. Never throws: a read failure is logged and gives []. */
@@ -92,10 +101,21 @@ export type LoadWatchedResult = { ok: true; items: WatchedBid[] } | { ok: false;
  * a trimmed notice with read attachments serializes to about 1.3 KB of JSON
  * (1.7 KB at most), so 1,000 notices keep the page's data near 1.3 MB.
  * 나라장터 has had roughly 600 to 1,000 open SW notices at a time.
+ *
+ * Supabase's Data API also caps every response at its "Max rows" setting
+ * (1,000 by default). listBids() asks for an exact count alongside the rows,
+ * so a list cut by either limit is still reported as `truncated`; raising
+ * this above Max rows has no effect until Max rows is raised too.
  */
 export const LIST_LIMIT = 1000;
 
-/** listBids() keeps notices that closed less than this long ago. */
+/**
+ * How long after closing a row still counts as a candidate: the pre-0004 list
+ * query reads 차수 closing this recently so it can tell which 차수 is the
+ * latest (bids_current does the same in SQL), and listPrespecs() keeps
+ * pre-specs whose comment period ended this recently (사전규격 shows them as
+ * 본공고 대기). Closed notices are never listed.
+ */
 export const CLOSED_GRACE_MS = 86_400_000;
 
 /** getWatchedBids() and the loadWatchedBids action look up at most this many ids per call. */

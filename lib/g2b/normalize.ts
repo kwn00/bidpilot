@@ -384,6 +384,11 @@ export function mapRegionNames(names: readonly string[]): string[] | "nationwide
   return out;
 }
 
+/** Source label of a region item read from 참가가능지역정보 (a lookup the collector made). */
+export const REGION_LOOKUP_LABEL = "참가가능지역정보";
+/** Source label of a region item taken from the list field 참가제한지역명 (fallback only). */
+export const REGION_LIST_LABEL = "입찰공고 참가제한지역";
+
 export function regionRequirement(names: readonly string[], label: string): Requirement {
   const allowed = mapRegionNames(names);
   const raw = names.map((n) => n.trim()).filter(Boolean);
@@ -428,7 +433,11 @@ export interface NormalizedBid {
   /** The same requirements as row.requirements, as domain objects. */
   requirements: Requirement[];
   sw: SwClass;
-  /** Requirement types this run read from the API (others may be carried over on merge). */
+  /**
+   * Requirement types this run looked up for this notice (면허제한정보, 참가가능지역정보);
+   * stored items of the others are carried over on merge. A region item taken from the
+   * list's 참가제한지역명 does not count: it is only a fallback for a notice never looked up.
+   */
   covered: { license: boolean; region: boolean };
   /** 사전규격등록번호 this notice grew out of. */
   prespecNo: string | null;
@@ -467,19 +476,17 @@ export function normalizeBid(item: G2bItem, facts: NoticeFacts, now: Date): Norm
   const sw = classifySw(item, license.codes);
 
   const requirements: Requirement[] = [...license.requirements];
-  let regionCovered = false;
   const regionNames = (facts.regionRows ?? []).map((r) => field(r, REGION_FIELDS.name)).filter((n): n is string => Boolean(n));
   if (facts.regionCovered && regionNames.length > 0) {
-    requirements.push(regionRequirement(regionNames, "참가가능지역정보"));
-    regionCovered = true;
+    requirements.push(regionRequirement(regionNames, REGION_LOOKUP_LABEL));
   } else {
+    // Fallback: the list's 참가제한지역명. merge.ts prefers a stored 참가가능지역정보 item
+    // over it while this run did not look the notice up (covered.region false).
     const listed = splitList(field(item, BID_FIELDS.regionLimitName));
     if (listed.length > 0) {
-      requirements.push(regionRequirement(listed, "입찰공고 참가제한지역"));
-      regionCovered = true;
+      requirements.push(regionRequirement(listed, REGION_LIST_LABEL));
     } else if (facts.regionCovered) {
-      requirements.push(regionRequirement([], "참가가능지역정보"));
-      regionCovered = true;
+      requirements.push(regionRequirement([], REGION_LOOKUP_LABEL));
     }
   }
 
@@ -529,7 +536,7 @@ export function normalizeBid(item: G2bItem, facts: NoticeFacts, now: Date): Norm
     row,
     requirements,
     sw,
-    covered: { license: facts.licenseCovered, region: regionCovered },
+    covered: { license: facts.licenseCovered, region: facts.regionCovered },
     prespecNo: field(item, BID_FIELDS.prespecNo) ?? null,
   };
 }

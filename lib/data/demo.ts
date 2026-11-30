@@ -18,6 +18,10 @@ export function createDemoSource(now: () => Date = () => new Date()): DataSource
       const t = now();
       return openBids(getDemoData(t).bids, t);
     },
+    async hasOpenBids() {
+      const t = now();
+      return openBids(getDemoData(t).bids, t, 1).bids.length > 0;
+    },
     async getBid(id) {
       return getDemoData(now()).bids.find((b) => b.id === id) ?? null;
     },

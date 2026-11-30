@@ -137,6 +137,64 @@ describe("extractNotice", () => {
     expect(badKey.fatal).toBe("인증 실패");
   });
 
+  it("marks a notice whose every failed file failed transiently as transient, and only then", async () => {
+    const claude = vi.fn();
+    const outage = await extractNotice(row(), deps({ claude, download: async () => ({ ok: false, status: "failed", error: "HTTP 503", transient: true }) }));
+    expect(outage).toMatchObject({ status: "failed", transient: true, network: true, update: { requirements_status: "failed" } });
+    expect(outage.meta.error).toBe("첨부 파일 서버의 일시 오류로 내려받지 못함");
+    expect(outage.meta.files.every((f) => f.transient === true)).toBe(true);
+
+    // One file unreadable for good (scanned), the other down for now: still worth a retry.
+    let n = 0;
+    const mixed = await extractNotice(
+      row(),
+      deps({
+        claude,
+        download: async () => (n++ === 0 ? okDownload() : { ok: false, status: "failed", error: "시간 초과(20초)", transient: true }),
+        parse: async () => ({ ok: false, status: "unsupported", kind: "hwp", error: "배포용 문서" }),
+      }),
+    );
+    expect(mixed).toMatchObject({ status: "failed", transient: true, network: true });
+
+    // A 404 or a blocked host is not transient.
+    let m = 0;
+    const gone = await extractNotice(
+      row(),
+      deps({ claude, download: async () => (m++ === 0 ? { ok: false, status: "failed", error: "HTTP 404" } : { ok: false, status: "failed", error: "HTTP 503", transient: true }) }),
+    );
+    expect(gone.status).toBe("failed");
+    expect(gone.transient).toBeUndefined();
+    expect(gone.network).toBeUndefined();
+    const blocked = await extractNotice(row(), deps({ claude, download: async () => ({ ok: false, status: "blocked", error: "허용하지 않는 호스트" }) }));
+    expect(blocked.transient).toBeUndefined();
+
+    // An error page instead of the file (often maintenance) is transient too, but not a
+    // network failure: the server answered (a login or viewer page is often one notice's).
+    const pageResult = async (): Promise<ParseResult> => ({ ok: false, status: "failed", error: "파일 대신 웹 페이지를 받음", transient: true });
+    const page = await extractNotice(row(), deps({ claude, parse: pageResult }));
+    expect(page).toMatchObject({ status: "failed", transient: true });
+    expect(page.network).toBeUndefined();
+    // One file an error page, the other timed out: transient, not only network-level.
+    let k = 0;
+    const pageAndTimeout = await extractNotice(
+      row(),
+      deps({ claude, parse: pageResult, download: async () => (k++ === 0 ? okDownload() : { ok: false, status: "failed", error: "시간 초과(20초)", transient: true }) }),
+    );
+    expect(pageAndTimeout).toMatchObject({ status: "failed", transient: true });
+    expect(pageAndTimeout.network).toBeUndefined();
+    expect(claude).not.toHaveBeenCalled();
+  });
+
+  it("writes a transient Claude failure (timeout, 5xx, 429) so the job can back off, and stops the run only when Claude says so", async () => {
+    const timeout = await extractNotice(row(), deps({ claude: async () => ({ ok: false, model: "m", error: "Claude API 응답 시간 초과", stopRun: false, transient: true }) }));
+    expect(timeout).toMatchObject({ status: "failed", transient: true, network: true, update: { requirements_status: "failed" } });
+    expect(timeout.stopRun).toBeUndefined();
+
+    const limited = await extractNotice(row(), deps({ claude: async () => ({ ok: false, model: "m", error: "Claude API 요청 한도 초과(HTTP 429)", stopRun: true, transient: true }) }));
+    expect(limited).toMatchObject({ status: "failed", transient: true, network: true, stopRun: true, update: { requirements_status: "failed" } });
+    expect(limited.update).not.toHaveProperty("requirements");
+  });
+
   it("does not write when the job's deadline passed during the downloads", async () => {
     const ctl = new AbortController();
     ctl.abort();

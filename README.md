@@ -45,7 +45,7 @@ npm run dev
 | `ANTHROPIC_API_KEY` | 서버 전용 | 첨부 문서 자격요건 추출, 초안 다듬기 |
 | `CRON_SECRET` | 서버 전용 | 정기 작업 주소 잠금. Vercel이 일정 호출마다 `Authorization: Bearer` 헤더로 보내고, 없으면 작업 주소는 503으로 답하고 아무것도 실행하지 않음 |
 
-선택 변수 `BIDPILOT_AI_DAILY_LIMIT`, `BIDPILOT_AI_GLOBAL_DAILY_LIMIT`, `BIDPILOT_SIGNUPS`, `BIDPILOT_WRITE_MODEL`, `BIDPILOT_EXTRACT_MODEL`, `BIDPILOT_ATTACHMENT_HOSTS`는 [`docs/SETUP.md`](docs/SETUP.md) 3장에 있습니다.
+선택 변수 `BIDPILOT_AI_DAILY_LIMIT`, `BIDPILOT_AI_NEW_ACCOUNT_DAILY_LIMIT`, `BIDPILOT_AI_GLOBAL_DAILY_LIMIT`, `BIDPILOT_SIGNUPS`, `BIDPILOT_WRITE_MODEL`, `BIDPILOT_EXTRACT_MODEL`, `BIDPILOT_ATTACHMENT_HOSTS`는 [`docs/SETUP.md`](docs/SETUP.md) 3장에 있습니다.
 
 데이터베이스 스키마는 `supabase/migrations/`에 있고, 번호 순서대로 적용합니다.
 

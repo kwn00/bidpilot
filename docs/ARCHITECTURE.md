@@ -36,7 +36,7 @@
 | 역할 | 구현 | 위치 |
 | --- | --- | --- |
 | 웹 | Next.js 16 App Router, 서버 컴포넌트가 데이터를 읽고 판정은 브라우저에서 보는 사람의 프로필로 계산 | `app/`, `components/` |
-| 데이터 선택 | Supabase가 설정되어 있고 마감 전 SW 공고가 한 건 이상이면 실데이터. 공고가 없거나 읽기에 실패하면 공고만 가상 데모로 바꾸고 계정·프로필·관심 공고는 실제로 유지. 목록은 `bids_current` 뷰(공고번호별 최신 차수)에서 마감 임박 순 최대 1,000건 | `lib/data/index.ts`, `lib/data/supabase.ts` |
+| 데이터 선택 | Supabase가 설정되어 있고 마감 전 SW 공고가 한 건 이상이면(한 행만 읽는 확인 쿼리) 실데이터. 공고가 없거나 확인에 실패하면 공고만 가상 데모로 바꾸고 계정·프로필·관심 공고는 실제로 유지. 전체 목록은 오늘 공고와 회사 프로필 화면만 읽고, `bids_current` 뷰(공고번호별 최신 차수)에서 마감 임박 순 최대 1,000건(정확한 건수로 잘림 여부 표시). 목록 읽기에 실패하면 그 화면에 다시 시도 안내 | `lib/data/index.ts`, `lib/data/supabase.ts` |
 | 수집 | Vercel Schedules 경로 대상(하루 4회, Asia/Seoul), `CRON_SECRET`과 실행 단위 중복 방지로 보호. 최근 48시간, 등록·변경 두 트랙, 조회기간 6일 단위 분할, 면허제한·참가지역·첨부 보조 조회. 240초 시간 예산, 목록을 먼저 저장하고 보조 조회 결과를 덧씀 | `lib/g2b/`, `lib/jobs/`, `app/api/jobs/collect` |
 | 저장 | Supabase Postgres. `bids`는 `공고번호-차수` 키로 upsert, 고객 데이터(`profiles`, `watchlist`)는 행 수준 보안 | `supabase/migrations/` |
 | 자격요건 추출 | 07:00~22:30 30분마다, 마감이 가까운 공고부터 실행당 최대 40건(200초 예산). 첨부를 내려받아(허용 도메인·공인 IP만) PDF/HWPX/HWP 텍스트로 바꾸고 Claude Haiku 5.5로 공고당 한 번 구조화. 인용문이 원문에 없으면 버리고, 덜 읽었으면 확인필요 유지. 실패는 최대 3번 재시도 | `lib/extract/`, `app/api/jobs/extract` |

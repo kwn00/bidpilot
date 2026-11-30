@@ -114,6 +114,26 @@ describe("downloadAttachment", () => {
     expect(r).toMatchObject({ ok: false, status: "failed" });
     if (!r.ok) expect(r.error).toContain("시간 초과");
   });
+
+  it("marks failures a later try may not hit as transient: 5xx, 429, 408, network errors, timeouts, DNS", async () => {
+    const get = (status: number) => downloadAttachment("https://www.g2b.go.kr/x", { fetch: (async () => response("x", { status })) as unknown as typeof fetch, resolve: publicDns, hosts: HOSTS });
+    for (const status of [500, 502, 503, 504, 429, 408]) expect(await get(status)).toMatchObject({ ok: false, status: "failed", transient: true });
+    for (const status of [400, 403, 404, 410]) {
+      const r = await get(status);
+      expect(r).toMatchObject({ ok: false, status: "failed" });
+      expect(r).not.toHaveProperty("transient");
+    }
+    const net = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    expect(await downloadAttachment("https://www.g2b.go.kr/x", { fetch: net, resolve: publicDns, hosts: HOSTS })).toMatchObject({ transient: true });
+    const noDns = async () => {
+      throw new Error("ENOTFOUND");
+    };
+    expect(await downloadAttachment("https://www.g2b.go.kr/x", { fetch: net, resolve: noDns, hosts: HOSTS })).toMatchObject({ status: "failed", transient: true });
+    // A blocked host is never transient.
+    expect(await downloadAttachment("https://example.com/x", { fetch: net, resolve: publicDns, hosts: HOSTS })).not.toHaveProperty("transient");
+  });
 });
 
 describe("selectAttachments", () => {

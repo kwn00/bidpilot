@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import { toJson } from "../db/mappers";
-import { attemptsOf, describeExtract, MAX_ATTEMPTS, runExtract } from "./job";
+import { attemptsOf, describeExtract, FREE_TRANSIENT_FAILURES, isCandidate, MAX_ATTEMPTS, nextRetryAt, runExtract, transientOf } from "./job";
 import type { CandidateRow } from "./notice";
 import type { ClaudeExtraction } from "./claude";
 
@@ -14,7 +14,7 @@ interface Call {
   filters: [string, ...unknown[]][];
 }
 
-function fakeDb(respond: (c: Call) => { data?: unknown; error?: { message: string } | null }) {
+function fakeDb(respond: (c: Call) => { data?: unknown; error?: { message: string; code?: string } | null }) {
   const calls: Call[] = [];
   const builder = (call: Call) => {
     const b: { [k: string]: unknown } = {};
@@ -94,7 +94,7 @@ const normalDb = (rows: CandidateRow[]) =>
   });
 
 const notReadable = {
-  download: async () => ({ ok: false as const, status: "failed" as const, error: "HTTP 503" }),
+  download: async () => ({ ok: false as const, status: "failed" as const, error: "HTTP 404" }),
   parse: async () => ({ ok: true as const, kind: "hwp" as const, text: "", chars: 0, cut: false }),
   claude: async (): Promise<ClaudeExtraction> => ({ ok: true, value: {}, model: "m", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, stopReason: "end_turn" }),
   model: "claude-haiku-5-5",
@@ -110,7 +110,7 @@ const answer = {
   keywords: [],
 };
 
-const deps = (claude: () => Promise<ClaudeExtraction>) => ({
+const deps = (claude: (text: string) => Promise<ClaudeExtraction>) => ({
   download: async () => ({ ok: true as const, bytes: new Uint8Array([1]), contentType: null, filename: null, finalUrl: "u" }),
   parse: async () => ({ ok: true as const, kind: "hwp" as const, text: TEXT, chars: TEXT.length, cut: false }),
   claude,
@@ -118,6 +118,29 @@ const deps = (claude: () => Promise<ClaudeExtraction>) => ({
 });
 
 const ok = async (): Promise<ClaudeExtraction> => ({ ok: true, value: answer, model: "claude-haiku-5-5", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, stopReason: "end_turn" });
+
+type Meta = { attempts?: number; transient?: number; next_retry_at?: string; last_error?: string; gave_up?: boolean };
+
+/**
+ * A database that keeps the rows: the queue query answers every stored row (the client-side
+ * isCandidate check does the filtering) and a conditional write updates the row.
+ */
+function statefulDb(rows: CandidateRow[]) {
+  const byId = new Map(rows.map((r) => [r.id, { ...r }]));
+  let runId = 0;
+  const { db } = fakeDb((c) => {
+    if (c.table === "collection_runs" && c.op === "insert") return { data: { id: ++runId } };
+    if (c.table === "collection_runs") return { data: [] };
+    if (c.table === "bids_current" && c.op === "select") return { data: [...byId.values()].map((r) => ({ ...r })) };
+    if (c.table === "bids" && c.op === "update") {
+      const id = c.filters.find((f) => f[0] === "eq" && f[1] === "id")?.[2] as string;
+      Object.assign(byId.get(id)!, c.payload);
+      return { data: [{ id }] };
+    }
+    return {};
+  });
+  return { db, row: (id: string) => byId.get(id)!, meta: (id: string) => (byId.get(id)!.extraction_meta ?? {}) as Meta };
+}
 
 describe("runExtract", () => {
   it("queries current, open, retryable notices most urgent first, writes results conditionally and records the run", async () => {
@@ -139,6 +162,8 @@ describe("runExtract", () => {
     expect(query.filters).toContainEqual(["eq", "cancelled", false]);
     expect(query.filters).toContainEqual(["in", "requirements_status", ["pending", "api_only", "failed"]]);
     expect(query.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>attempts.is.null,extraction_meta->>attempts.in.(0,1,2)"]);
+    // … and only failed rows whose backoff is over (both .or() filters apply).
+    expect(query.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>next_retry_at.is.null,extraction_meta->>next_retry_at.lt.2026-11-30T03:40:00.000Z"]);
     // At least 2 hours before the deadline; nothing the collector wrote in the last 5 minutes.
     expect(query.filters).toContainEqual(["gte", "close_at", "2026-11-30T05:40:00.000Z"]);
     expect(query.filters).toContainEqual(["lt", "updated_at", "2026-11-30T03:35:00.000Z"]);
@@ -196,19 +221,102 @@ describe("runExtract", () => {
     expect(expire.filters).toContainEqual(["eq", "status", "running"]);
   });
 
-  it("counts failed attempts and gives up after the third", async () => {
+  it("counts failed attempts, backs off 1 h then 4 h, and gives up after the third", async () => {
     const first = candidate("A-000");
-    const second = { ...candidate("B-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: 1, error: "HTTP 503" }) };
-    const third = { ...candidate("C-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: 2, error: "HTTP 503" }) };
+    const second = { ...candidate("B-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: 1, error: "HTTP 404" }) };
+    const third = { ...candidate("C-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: 2, error: "HTTP 404" }) };
     const { db, calls } = normalDb([first, second, third]);
-    const s = await runExtract({ db, deps: notReadable, log: () => undefined });
-    expect(s).toMatchObject({ processed: 3, written: 3, gaveUp: 1, byStatus: { failed: 3 }, calls: 0 });
-    const meta = (id: string) => (calls.find((c) => c.table === "bids" && c.op === "update" && c.filters.some((f) => f[2] === id))!.payload as { extraction_meta: { attempts: number; last_error: string; gave_up?: boolean } }).extraction_meta;
-    expect(meta("A-000")).toMatchObject({ attempts: 1, last_error: "첨부 문서를 읽지 못함" });
+    const now = new Date("2026-11-30T03:40:00Z");
+    const s = await runExtract({ db, deps: notReadable, now, log: () => undefined });
+    expect(s).toMatchObject({ processed: 3, written: 3, gaveUp: 1, transient: 0, byStatus: { failed: 3 }, calls: 0 });
+    const meta = (id: string) => (calls.find((c) => c.table === "bids" && c.op === "update" && c.filters.some((f) => f[2] === id))!.payload as { extraction_meta: Meta }).extraction_meta;
+    expect(meta("A-000")).toMatchObject({ attempts: 1, last_error: "첨부 문서를 읽지 못함", next_retry_at: "2026-11-30T04:40:00.000Z" });
     expect(meta("A-000").gave_up).toBeUndefined();
-    expect(meta("B-000")).toMatchObject({ attempts: 2 });
+    expect(meta("A-000").transient).toBeUndefined();
+    expect(meta("B-000")).toMatchObject({ attempts: 2, next_retry_at: "2026-11-30T07:40:00.000Z" });
     expect(meta("C-000")).toMatchObject({ attempts: 3, gave_up: true });
+    expect(meta("C-000").next_retry_at).toBeUndefined();
     expect(describeExtract(s)).toContain("gave up 1");
+  });
+
+  it("does not give up on notices during a file-server outage: three runs 30 minutes apart with HTTP 503", async () => {
+    const store = statefulDb([candidate("A-000")]);
+    const outage = { ...notReadable, download: async () => ({ ok: false as const, status: "failed" as const, error: "HTTP 503", transient: true }) };
+    const t0 = Date.parse("2026-11-30T01:00:00Z");
+    const results: { candidates: number; meta: Meta }[] = [];
+    for (const minutes of [0, 30, 61, 91]) {
+      const now = new Date(t0 + minutes * 60_000);
+      const s = await runExtract({ db: store.db, deps: { ...outage, now: () => now }, now, log: () => undefined });
+      results.push({ candidates: s.candidates, meta: store.meta("A-000") });
+    }
+    // Run 1 fails transiently (no attempt used, retry after 1 h); run 2 is inside the backoff;
+    // run 3 is past it (second transient failure, retry after 4 h); run 4 waits again.
+    expect(results.map((r) => r.candidates)).toEqual([1, 0, 1, 0]);
+    const last = results[3].meta;
+    expect(last).toMatchObject({ attempts: 0, transient: 2, last_error: "첨부 파일 서버의 일시 오류로 내려받지 못함", next_retry_at: "2026-11-30T06:01:00.000Z" });
+    expect(last.gave_up).toBeUndefined();
+    expect(store.row("A-000").requirements_status).toBe("failed");
+  });
+
+  it("a notice that always times out does not stop the run, and stops after a bounded number of tries", async () => {
+    const store = statefulDb([candidate("A-000", "2026-11-30T00:00:00+00:00"), candidate("B-000")]);
+    const timeout: ClaudeExtraction = { ok: false, model: "m", error: "Claude API 응답 시간 초과", stopRun: false, transient: true };
+    const claude = async (text: string): Promise<ClaudeExtraction> => (text.includes("A-000") ? timeout : ok());
+    let now = new Date("2026-11-30T01:00:00Z");
+    const first = await runExtract({ db: store.db, deps: deps(claude), now, log: () => undefined });
+    // B is extracted in the same run as A's timeout.
+    expect(first).toMatchObject({ processed: 2, transient: 1, byStatus: { extracted: 1, failed: 1 }, deferred: 0 });
+    expect(first.note).toBeNull();
+    expect(store.row("B-000").requirements_status).toBe("extracted");
+
+    let tries = 1;
+    for (let run = 0; run < 20; run++) {
+      const retryAt = store.meta("A-000").next_retry_at;
+      if (!retryAt) break;
+      now = new Date(Date.parse(retryAt) + 60_000);
+      const s = await runExtract({ db: store.db, deps: deps(claude), now, log: () => undefined });
+      tries += s.processed;
+    }
+    // FREE_TRANSIENT_FAILURES tries use no attempt; then MAX_ATTEMPTS more, and it gives up.
+    expect(tries).toBe(FREE_TRANSIENT_FAILURES + MAX_ATTEMPTS);
+    expect(store.meta("A-000")).toMatchObject({ attempts: MAX_ATTEMPTS, transient: FREE_TRANSIENT_FAILURES + MAX_ATTEMPTS, gave_up: true });
+  });
+
+  it("stops starting notices after three transient failures in a row (an outage, not one notice)", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => candidate(`N${i}-000`));
+    const outage = { ...notReadable, download: async () => ({ ok: false as const, status: "failed" as const, error: "시간 초과(20초)", transient: true }) };
+    const s = await runExtract({ ...normalDb(rows), deps: outage, log: () => undefined });
+    expect(s.transient).toBe(s.processed);
+    expect(s.processed).toBeGreaterThanOrEqual(3);
+    expect(s.processed).toBeLessThanOrEqual(5); // three, plus at most the two other workers' notices in flight
+    expect(s.deferred).toBe(8 - s.processed);
+    expect(s.note).toContain("일시 오류가 3건 연속");
+  });
+
+  it("does not stop for error pages received instead of the file (the server answered); they still back off", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => candidate(`N${i}-000`));
+    const store = statefulDb(rows);
+    const pages = { ...deps(ok), parse: async () => ({ ok: false as const, status: "failed" as const, error: "파일 대신 웹 페이지를 받음(오류 또는 로그인 페이지)", transient: true }) };
+    const now = new Date("2026-11-30T01:00:00Z");
+    const s = await runExtract({ db: store.db, deps: { ...pages, now: () => now }, now, log: () => undefined });
+    expect(s).toMatchObject({ processed: 8, transient: 8, deferred: 0, calls: 0, byStatus: { failed: 8 } });
+    expect(s.note).toBeNull();
+    for (const r of rows) expect(store.meta(r.id)).toMatchObject({ attempts: 0, transient: 1, next_retry_at: "2026-11-30T02:00:00.000Z" });
+  });
+
+  it("skips cleanly when another run inserted its running row first (23505 from 0004's unique index)", async () => {
+    const lines: string[] = [];
+    const { db, calls } = fakeDb((c) => {
+      if (c.table === "collection_runs" && c.op === "insert") return { error: { code: "23505", message: 'duplicate key value violates unique constraint "collection_runs_one_running_idx"' } };
+      if (c.table === "collection_runs" && c.op === "select") return { data: [] };
+      return {};
+    });
+    const s = await runExtract({ db, deps: deps(ok), log: (l) => lines.push(l) });
+    expect(s).toMatchObject({ status: "skipped", candidates: 0, calls: 0, note: "다른 추출 작업이 실행 중이라 건너뜀" });
+    expect(calls.some((c) => c.table === "bids_current")).toBe(false);
+    // Only the stale-row cleanup touched collection_runs; no run row of its own was closed.
+    expect(calls.filter((c) => c.table === "collection_runs" && c.op === "update").map((c) => (c.payload as { error?: string }).error)).toEqual(["시간 초과로 중단됨"]);
+    expect(lines.join("\n")).toContain("extract skipped: 다른 추출 작업이 실행 중이라 건너뜀");
   });
 
   it("never picks a cancelled, nearly closed or exhausted notice (client-side check of the query)", async () => {
@@ -232,11 +340,53 @@ describe("runExtract", () => {
       if (c.op === "update") return { data: [{ id: "A-000" }] };
       return { data: [] };
     });
-    const s = await runExtract({ db, deps: deps(ok), log: (l) => lines.push(l) });
+    const s = await runExtract({ db, deps: deps(ok), now: new Date("2026-11-30T03:40:00Z"), log: (l) => lines.push(l) });
     expect(s).toMatchObject({ status: "ok", written: 1 });
     const fallback = calls.find((c) => c.table === "bids" && c.op === "select")!;
     expect(fallback.filters.some((f) => f[0] === "eq" && f[1] === "cancelled")).toBe(false);
+    // The same retry filters as on bids_current: attempts left, and past the backoff.
+    expect(fallback.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>attempts.is.null,extraction_meta->>attempts.in.(0,1,2)"]);
+    expect(fallback.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>next_retry_at.is.null,extraction_meta->>next_retry_at.lt.2026-11-30T03:40:00.000Z"]);
     expect(lines.join("\n")).toContain("0004_feed_jobs_limits.sql");
+  });
+
+  it("reads without the or() filters when PostgREST rejects them, and filters in code", async () => {
+    const lines: string[] = [];
+    const waiting = {
+      ...candidate("B-000"),
+      requirements_status: "failed" as const,
+      extraction_meta: toJson({ attempts: 1, next_retry_at: "2026-11-30T05:00:00.000Z" }),
+    };
+    const exhausted = { ...candidate("C-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: MAX_ATTEMPTS }) };
+    const { db, calls } = fakeDb((c) => {
+      if (c.table === "collection_runs" && c.op === "insert") return { data: { id: 1 } };
+      if (c.table === "bids_current" && c.op === "select") {
+        if (c.filters.some((f) => f[0] === "or")) return { error: { code: "PGRST100", message: '"failed to parse logic tree"' } };
+        return { data: [candidate("A-000"), waiting, exhausted] };
+      }
+      if (c.op === "update") return { data: [{ id: "A-000" }] };
+      return { data: [] };
+    });
+    const s = await runExtract({ db, deps: deps(ok), now: new Date("2026-11-30T03:40:00Z"), log: (l) => lines.push(l) });
+    // Only A is due: B waits out its backoff, C has no attempts left.
+    expect(s).toMatchObject({ status: "ok", candidates: 1, written: 1 });
+    const reads = calls.filter((c) => c.table === "bids_current" && c.op === "select");
+    expect(reads).toHaveLength(2);
+    const plain = reads[1]!;
+    expect(plain.filters.some((f) => f[0] === "or")).toBe(false);
+    const limit = plain.filters.find((f) => f[0] === "limit");
+    expect(Number(limit?.[1])).toBeGreaterThan(Number(reads[0]!.filters.find((f) => f[0] === "limit")?.[1]));
+    expect(lines.join("\n")).toContain("PGRST100");
+  });
+
+  it("still fails the run on a database error that is not a filter parse error", async () => {
+    const { db } = fakeDb((c) => {
+      if (c.table === "collection_runs" && c.op === "insert") return { data: { id: 1 } };
+      if (c.table === "bids_current" && c.op === "select") return { error: { code: "57014", message: "canceling statement due to statement timeout" } };
+      return { data: [] };
+    });
+    const s = await runExtract({ db, deps: deps(ok), now: new Date("2026-11-30T03:40:00Z"), log: () => undefined });
+    expect(s.status).toBe("error");
   });
 
   it("starts notices only inside the time budget and at most `limit` per run", async () => {
@@ -253,10 +403,41 @@ describe("runExtract", () => {
   });
 });
 
-describe("attemptsOf", () => {
+describe("attemptsOf / transientOf", () => {
   it("counts only failures; an older failure without a count is one attempt", () => {
     expect(attemptsOf({ requirements_status: "api_only", extraction_meta: toJson({ attempts: 2 }) })).toBe(0);
     expect(attemptsOf({ requirements_status: "failed", extraction_meta: null })).toBe(1);
     expect(attemptsOf({ requirements_status: "failed", extraction_meta: toJson({ attempts: 2 }) })).toBe(2);
+    // Transient failures only: no attempt used yet.
+    expect(attemptsOf({ requirements_status: "failed", extraction_meta: toJson({ attempts: 0, transient: 2 }) })).toBe(0);
+    expect(transientOf({ requirements_status: "failed", extraction_meta: toJson({ attempts: 0, transient: 2 }) })).toBe(2);
+    // The collector's reset to api_only restarts the counts.
+    expect(transientOf({ requirements_status: "api_only", extraction_meta: toJson({ transient: 2 }) })).toBe(0);
+  });
+});
+
+describe("retry backoff", () => {
+  const now = new Date("2026-11-30T01:00:00Z");
+  it("waits 1 h, 4 h, then 12 h, but leaves one more chance before the notice leaves the queue", () => {
+    const far = "2026-12-20T01:00:00Z";
+    expect([1, 2, 3, 6].map((n) => nextRetryAt(n, now, far))).toEqual([
+      "2026-11-30T02:00:00.000Z",
+      "2026-11-30T05:00:00.000Z",
+      "2026-11-30T13:00:00.000Z",
+      "2026-11-30T13:00:00.000Z",
+    ]);
+    // Closing in 5 h: drops out of the queue at 3 h (MIN_LEAD_HOURS), so the retry is due by 2 h 30 m.
+    expect(nextRetryAt(2, now, "2026-11-30T06:00:00Z")).toBe("2026-11-30T03:30:00.000Z");
+    // Closing in 2 h 10 m: retry at once (the next run).
+    expect(nextRetryAt(1, now, "2026-11-30T03:10:00Z")).toBe(now.toISOString());
+  });
+
+  it("is mirrored by isCandidate", () => {
+    const minClose = "2026-11-30T03:00:00.000Z";
+    const failed = (next: string) => ({ ...candidate("A-000"), requirements_status: "failed" as const, extraction_meta: toJson({ attempts: 1, next_retry_at: next }) });
+    expect(isCandidate(failed("2026-11-30T01:30:00.000Z"), minClose, now)).toBe(false);
+    expect(isCandidate(failed("2026-11-30T00:59:00.000Z"), minClose, now)).toBe(true);
+    // A stale next_retry_at on a row the collector reset to api_only does not hold it back.
+    expect(isCandidate({ ...failed("2026-11-30T05:00:00.000Z"), requirements_status: "api_only" }, minClose, now)).toBe(true);
   });
 });

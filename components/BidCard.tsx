@@ -4,6 +4,7 @@ import type { MatchResult } from "@/lib/domain/types";
 import { shortDate } from "@/lib/domain/format";
 import { DDay, ScoreRing, StatusIcon, VerdictChip } from "./primitives";
 import { methodShort, money, requirementsTag } from "./labels";
+import { ModeBadge } from "./app-context";
 
 // One notice in a feed. Rendered inside client lists (it takes a handler),
 // so it has no "use client" of its own.
@@ -15,6 +16,7 @@ export function BidCard({
   companyName,
   headingLevel = 3,
   now,
+  showOrigin = false,
 }: {
   match: MatchResult;
   watched: boolean;
@@ -23,6 +25,8 @@ export function BidCard({
   headingLevel?: 3 | 4;
   /** The server render's clock (ISO), so D-day and 마감 hydrate without a mismatch. */
   now: string;
+  /** Label the card 가상 데이터 / 실데이터, for lists that can hold both (no page-level badge). */
+  showOrigin?: boolean;
 }) {
   const { bid, verdict, checks, fit, fitReasons, excludedBy } = match;
   const passCount = checks.filter((c) => c.status === "pass").length;
@@ -53,6 +57,7 @@ export function BidCard({
           </span>
         )}
         {excludedBy && <span className="tag">제외 키워드로 숨김</span>}
+        {showOrigin && <ModeBadge origin={bid.source} />}
         <span className="bid-card__spacer" />
         <span className="bid-card__due">
           <DDay date={bid.closeAt} now={now} />

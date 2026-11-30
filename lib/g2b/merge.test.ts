@@ -193,6 +193,44 @@ describe("mergeBid (the upsert-preserve rule)", () => {
     ]);
   });
 
+  it("keeps a stored 참가가능지역 item over the list's 참가제한지역명 while this run did not look the region up", () => {
+    const listOnly = { ...ITEM_NEGOTIATION, prtcptLmtRgnNm: "경기도" };
+    const n = incoming(listOnly, { license: true, region: false });
+    // The list fallback is in the incoming requirements, but the region does not count as read.
+    expect(n.covered.region).toBe(false);
+    expect(n.requirements.find((r) => r.id === "region")?.source.label).toBe("입찰공고 참가제한지역");
+    const lookedUp: Requirement = { id: "region", title: "참가 가능 지역", rule: { type: "region", allowed: ["경기", "서울"] }, source: { kind: "api", label: "참가가능지역정보", quote: "경기도, 서울특별시 소재 업체" } };
+    const stored = [...n.requirements.filter((r) => r.id !== "region"), lookedUp];
+
+    // Extracted and otherwise unchanged: preserved (the list fallback is not a change).
+    expect(mergeBid(existingFrom(n, { requirements: toJson([...stored, sizeReq]) }), n).decision).toBe("preserve");
+
+    // Refreshed (api_only): the stored lookup item stays, not the list one.
+    const m = mergeBid(existingFrom(n, { requirements_status: "api_only", requirements: toJson(stored) }), n);
+    expect(m.decision).toBe("refresh");
+    expect((m.row.requirements as unknown as Requirement[]).find((r) => r.id === "region")).toEqual(lookedUp);
+
+    // A stored list-derived item gives way to the current list.
+    const oldList: Requirement = { ...lookedUp, rule: { type: "region", allowed: ["서울"] }, source: { kind: "api", label: "입찰공고 참가제한지역", quote: "서울특별시 소재 업체" } };
+    const r = mergeBid(existingFrom(n, { requirements_status: "api_only", requirements: toJson([oldList]) }), n);
+    expect((r.row.requirements as unknown as Requirement[]).find((x) => x.id === "region")?.rule).toEqual({ type: "region", allowed: ["경기"] });
+  });
+
+  it("keeps the stored lookup rows in raw for the types this run did not look up", () => {
+    const stored = { license_rows: toJson([{ lcnsLmtNm: "소프트웨어사업자/1468" }]), region_rows: toJson([{ prtcptPsblRgnNm: "서울특별시" }]) };
+    const none = incoming(ITEM_NEGOTIATION, { license: false, region: false });
+    for (const status of ["extracted", "api_only"] as const) {
+      const m = mergeBid(existingFrom(none, { requirements_status: status, ...stored }), none);
+      expect(m.row.raw).toMatchObject({ licenseLimit: stored.license_rows, region: stored.region_rows });
+    }
+    // Never looked up: stays null.
+    expect(mergeBid(existingFrom(none), none).row.raw).toMatchObject({ licenseLimit: null, region: null });
+    // Looked up this run: this run's rows replace the stored ones.
+    const read = incoming(ITEM_NEGOTIATION);
+    const m = mergeBid(existingFrom(read, stored), read);
+    expect(m.row.raw).toMatchObject({ licenseLimit: [LICENSE_ROWS[0]], region: [REGION_ROWS[0]] });
+  });
+
   it("does not clear stored attachments when this run found none", () => {
     const n = incoming({ ...ITEM_NEGOTIATION, ntceSpecDocUrl1: "", ntceSpecDocUrl2: "" });
     expect(n.row.attachments).toEqual([]);

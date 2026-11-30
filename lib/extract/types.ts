@@ -24,6 +24,8 @@ export interface FileOutcome {
   chars?: number;
   /** Short reason for a status other than `ok`. Never contains secrets. */
   error?: string;
+  /** A `failed` file whose cause may go away (timeout, connection error, HTTP 5xx / 429, an error page). */
+  transient?: boolean;
 }
 
 /** A file whose text was extracted. */
@@ -47,8 +49,15 @@ export type ExtractionMetaRecord = Omit<ExtractionMeta, "files"> & {
   /** Anthropic token usage, for cost tracking. */
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   stopReason?: string;
-  /** Extraction attempts since the notice last changed, this one included (job.ts). */
+  /**
+   * Failed attempts since the notice last changed (job.ts). A transient failure
+   * counts only once the notice had FREE_TRANSIENT_FAILURES of them.
+   */
   attempts?: number;
+  /** Transient failures (timeouts, HTTP 5xx / 429, connection errors) since the notice last changed. */
+  transient?: number;
+  /** ISO time before which the job does not try a failed notice again (backoff). */
+  next_retry_at?: string;
   /** The error of the latest failed attempt. */
   last_error?: string;
   /** True once a failed notice has used all its attempts; the job no longer picks it. */

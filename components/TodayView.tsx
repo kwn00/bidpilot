@@ -52,15 +52,17 @@ export function TodayView({
   const feedTitleRef = useRef<HTMLHeadingElement>(null);
 
   // `now` comes from the server render, so the server HTML and the first
-  // client render agree on which notices are still open.
+  // client render agree on which notices are still open and on every verdict
+  // (expiry and record-year checks turn at KST midnight).
   const nowMs = Date.parse(now);
+  const at = useMemo(() => new Date(nowMs), [nowMs]);
   const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
-  const every = useMemo(() => matchEvery(open, profile), [open, profile]);
+  const every = useMemo(() => matchEvery(open, profile, at), [open, profile, at]);
   const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
   const hiddenCount = every.length - matches.length;
   const counts = verdictCounts(matches);
   const newToday = bids.filter((b) => sameKstDay(b.postedAt, now)).length;
-  const goThisWeek = matches.filter((m) => m.verdict === "go" && daysUntil(m.bid.closeAt, new Date(nowMs)) <= 7).length;
+  const goThisWeek = matches.filter((m) => m.verdict === "go" && daysUntil(m.bid.closeAt, at) <= 7).length;
   const methods = useMemo(() => new Set(open.map((b) => b.method)), [open]);
   const watched = useMemo(() => new Set(watchlist), [watchlist]);
 
@@ -106,11 +108,11 @@ export function TodayView({
 
   // This week's deadlines for the go/check notices.
   const week = useMemo(() => {
-    return nextBusinessDays(5, new Date(nowMs)).map((date) => ({
+    return nextBusinessDays(5, at).map((date) => ({
       date,
       items: matches.filter((m) => m.verdict !== "no" && sameKstDay(m.bid.closeAt, date)),
     }));
-  }, [matches, nowMs]);
+  }, [matches, at]);
   const weekItems = week.flatMap((d) => d.items.map((m) => ({ d: d.date, m })));
 
   const showAllByDeadline = () => {
@@ -159,7 +161,7 @@ export function TodayView({
       <header className="brief">
         <div className="brief__text">
           <p className="eyebrow">
-            {longToday(new Date(nowMs))} 브리핑 <ModeBadge />
+            {longToday(at)} 브리핑 <ModeBadge />
           </p>
           <h1 className="brief__title">
             참여가능 공고 <span className="brief__num">{counts.go}</span>건

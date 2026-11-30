@@ -16,6 +16,20 @@ const form = (email: string) => {
 
 /** What supabase-js returns for `shouldCreateUser: false` and an address without an account. */
 const noAccount = { __isAuthError: true, name: "AuthApiError", status: 422, code: "otp_disabled", message: "Signups not allowed for otp" };
+const apiError = (status: number, code: string, message = code) => ({ __isAuthError: true, name: "AuthApiError", status, code, message });
+const unreachable = { __isAuthError: true, name: "AuthRetryableFetchError", status: 0, message: "fetch failed" };
+
+/** Runs the action in closed mode under fake timers; resolves with the answer and how long it took. */
+async function closedRequest(email: string): Promise<{ state: Awaited<ReturnType<typeof requestMagicLink>>; ms: number }> {
+  const started = Date.now();
+  let state: Awaited<ReturnType<typeof requestMagicLink>> | undefined;
+  const p = requestMagicLink({ status: "idle", email: "" }, form(email)).then((s) => (state = s));
+  await vi.advanceTimersByTimeAsync(1_999);
+  if (state) return { state, ms: Date.now() - started };
+  await vi.advanceTimersByTimeAsync(1);
+  await p;
+  return { state: state!, ms: Date.now() - started };
+}
 
 beforeEach(() => {
   signInWithOtp.mockReset();
@@ -24,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -40,26 +55,85 @@ describe("requestMagicLink", () => {
 
   it("never creates an account while sign-ups are closed", async () => {
     vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
+    vi.useFakeTimers();
     signInWithOtp.mockResolvedValue({ error: null });
-    await requestMagicLink({ status: "idle", email: "" }, form("member@example.com"));
+    await closedRequest("member@example.com");
     expect(signInWithOtp.mock.calls[0]![0].options.shouldCreateUser).toBe(false);
   });
 
   it("answers an unknown address exactly like a known one while sign-ups are closed", async () => {
     vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
+    vi.useFakeTimers();
     signInWithOtp.mockResolvedValueOnce({ error: null });
-    const known = await requestMagicLink({ status: "idle", email: "" }, form("member@example.com"));
+    const known = await closedRequest("member@example.com");
     signInWithOtp.mockResolvedValueOnce({ error: noAccount });
-    const unknown = await requestMagicLink({ status: "idle", email: "" }, form("stranger@example.com"));
-    expect(known).toEqual({ status: "sent", email: "member@example.com" });
-    expect(unknown).toEqual({ status: "sent", email: "stranger@example.com" });
+    const unknown = await closedRequest("stranger@example.com");
+    expect(known.state).toEqual({ status: "sent", email: "member@example.com" });
+    expect(unknown.state).toEqual({ status: "sent", email: "stranger@example.com" });
   });
 
-  it("still reports other errors while sign-ups are closed", async () => {
+  it("answers 'sent' for errors only an address with an account can get while sign-ups are closed", async () => {
     vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
-    signInWithOtp.mockResolvedValue({ error: { __isAuthError: true, name: "AuthApiError", status: 429, code: "over_email_send_rate_limit", message: "rate" } });
+    vi.useFakeTimers();
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    // Supabase sends a mail (and so applies these) only for an address that has an account.
+    const onlyKnown = [
+      apiError(429, "over_email_send_rate_limit", "For security purposes, you can only request this after 47 seconds."),
+      apiError(400, "email_address_not_authorized", "Email address not authorized"),
+      apiError(422, "signup_disabled", "Signups not allowed for this instance"),
+      apiError(500, "unexpected_failure", "Error sending magic link email"),
+      apiError(429, "", "Too many requests"),
+      new Error("something else"),
+    ];
+    for (const error of onlyKnown) {
+      signInWithOtp.mockResolvedValueOnce({ error });
+      expect((await closedRequest("member@example.com")).state).toEqual({ status: "sent", email: "member@example.com" });
+    }
+    signInWithOtp.mockRejectedValueOnce(new Error("thrown"));
+    expect((await closedRequest("member@example.com")).state).toEqual({ status: "sent", email: "member@example.com" });
+    // Only the code is logged, never the address or Auth's message.
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain("over_email_send_rate_limit");
+    expect(logged).not.toMatch(/member@example\.com|47 seconds|magic link email/);
+  });
+
+  it("still reports errors that hit every address alike while sign-ups are closed", async () => {
+    vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
+    vi.useFakeTimers();
+    signInWithOtp.mockResolvedValueOnce({ error: unreachable });
+    expect((await closedRequest("member@example.com")).state).toMatchObject({ status: "error", error: expect.stringContaining("연결하지 못했어요") });
+    signInWithOtp.mockResolvedValueOnce({ error: apiError(429, "over_request_rate_limit", "Request rate limit reached") });
+    expect((await closedRequest("member@example.com")).state).toMatchObject({ status: "error", error: expect.stringContaining("너무 자주") });
+  });
+
+  it("takes the same minimum time for every answer while sign-ups are closed", async () => {
+    vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
+    vi.useFakeTimers();
+    for (const answer of [{ error: null }, { error: noAccount }, { error: apiError(429, "over_email_send_rate_limit") }, { error: unreachable }]) {
+      signInWithOtp.mockResolvedValueOnce(answer);
+      expect((await closedRequest("member@example.com")).ms).toBe(2_000);
+    }
+    // A slow Auth answer (a mail being sent) is not padded further.
+    signInWithOtp.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({ error: null }), 2_500)));
+    const started = Date.now();
+    const p = requestMagicLink({ status: "idle", email: "" }, form("member@example.com"));
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(await p).toEqual({ status: "sent", email: "member@example.com" });
+    expect(Date.now() - started).toBe(2_500);
+  });
+
+  it("reports errors at once while sign-ups are open", async () => {
+    vi.useFakeTimers();
+    signInWithOtp.mockResolvedValue({ error: apiError(429, "over_email_send_rate_limit", "rate") });
     const r = await requestMagicLink({ status: "idle", email: "" }, form("member@example.com"));
     expect(r).toMatchObject({ status: "error", error: expect.stringContaining("너무 자주") });
+  });
+
+  it("answers a malformed address at once, in either mode", async () => {
+    vi.stubEnv("BIDPILOT_SIGNUPS", "closed");
+    vi.useFakeTimers();
+    expect(await requestMagicLink({ status: "idle", email: "" }, form("not an address"))).toMatchObject({ status: "error" });
+    expect(signInWithOtp).not.toHaveBeenCalled();
   });
 });
 

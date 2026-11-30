@@ -68,10 +68,19 @@ describe("extractWithClaude", () => {
     expect(r).toMatchObject({ ok: false, stopRun: true, fatal: true });
     if (!r.ok) expect(r.error).not.toContain("x-api-key");
 
-    expect(describeApiError(new Anthropic.RateLimitError(429, undefined, "rate", headers))).toMatchObject({ stopRun: true });
-    expect(describeApiError(new Anthropic.InternalServerError(529, undefined, "overloaded", headers))).toMatchObject({ stopRun: true });
+    expect(describeApiError(new Anthropic.RateLimitError(429, undefined, "rate", headers))).toMatchObject({ stopRun: true, transient: true });
+    expect(describeApiError(new Anthropic.InternalServerError(529, undefined, "overloaded", headers))).toMatchObject({ stopRun: true, transient: true });
+    expect(describeApiError(new Anthropic.InternalServerError(503, undefined, "unavailable", headers))).toMatchObject({ stopRun: true, transient: true });
+    // One notice's timeout or 500 does not stop the run (the job stops after a few in a row).
+    expect(describeApiError(new Anthropic.APIConnectionTimeoutError())).toMatchObject({ stopRun: false, transient: true, error: "Claude API 응답 시간 초과" });
+    expect(describeApiError(new Anthropic.InternalServerError(500, undefined, "boom", headers))).toMatchObject({ stopRun: false, transient: true });
+    expect(describeApiError(new Anthropic.APIConnectionError({ message: "down" }))).toMatchObject({ stopRun: true, transient: true });
+    expect(describeApiError(new Anthropic.PaymentRequiredError(402, undefined, "billing", headers))).toMatchObject({ stopRun: true, fatal: true });
     expect(describeApiError(new Anthropic.BadRequestError(400, undefined, "bad", headers))).toMatchObject({ stopRun: false });
+    expect(describeApiError(new Anthropic.BadRequestError(400, undefined, "bad", headers)).transient).toBeUndefined();
+    // The job's own deadline: stop, and do not record it against the notice.
     expect(describeApiError(new Anthropic.APIUserAbortError())).toMatchObject({ stopRun: true });
+    expect(describeApiError(new Anthropic.APIUserAbortError()).transient).toBeUndefined();
     expect(describeApiError(new Error("boom"))).toMatchObject({ stopRun: false });
   });
 });

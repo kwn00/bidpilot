@@ -286,6 +286,16 @@ describe("normalizeBid", () => {
     });
   });
 
+  it("uses the list's 참가제한지역명 only as a fallback: the region counts as covered only when it was looked up", () => {
+    const item = { ...ITEM_QUALIFICATION_CHANGED, prtcptLmtRgnNm: "서울특별시, 경기도" };
+    const fallback = normalize(item, false);
+    expect(reqs(fallback).find((r) => r.id === "region")).toMatchObject({ rule: { type: "region", allowed: ["서울", "경기"] }, source: { label: "입찰공고 참가제한지역" } });
+    expect(fallback.covered.region).toBe(false);
+    expect((fallback.row.raw as { region: unknown }).region).toBeNull();
+    // Looked up (no rows for it): covered, so the list item may replace a stored one.
+    expect(normalize(item).covered.region).toBe(true);
+  });
+
   it("no region rows inside a covered window → nationwide; uncovered → no region item", () => {
     const covered = reqs(normalize(ITEM_QUALIFICATION_CHANGED)).find((r) => r.id === "region");
     expect(covered?.rule).toEqual({ type: "region", allowed: "nationwide" });

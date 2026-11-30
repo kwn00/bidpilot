@@ -12,15 +12,31 @@ import "server-only";
 //   2. authorization mismatch      → 401, no body (constant-time comparison)
 //   3. not a schedule dispatch     → 400 (handleSchedule)
 //   4. schedule name not this job's → 400 (e.g. g2b-extract sent to /api/jobs/collect)
-//   5. execution already claimed   → 200 without running (Vercel may deliver an occurrence twice;
+//   5. occurrence too old          → 200 without running, one log line: scheduledAt is more than
+//                                    STALE_OCCURRENCE_MINUTES ago, i.e. a backlog the scheduler
+//                                    delivers after an outage (every unexpired occurrence comes,
+//                                    possibly all at once); the newest one, or the next, runs
+//   6. execution already claimed   → 200 without running (Vercel may deliver an occurrence twice;
 //                                    job_claims holds one row per (job, execution id))
-//   6. run the job                 → 200, or 500 when the job reports ok: false or throws, so the
+//   7. run the job                 → 200, or 500 when the job reports ok: false or throws, so the
 //                                    run shows as failed in the schedule's execution history
+//
+// Step 5 and manual runs: @vercel/schedules (0.0.3) documents scheduledAt only as the
+// occurrence's nominal time without jitter (header ce-vssscheduledat) and says nothing about
+// what a dashboard "Run Schedule" or `vercel schedules invoke` sends. An invoke has no nominal
+// occurrence, so this assumes it carries the time of the invoke and therefore always runs. If
+// an invoke is ever skipped as too old, the log line shows its scheduledAt;
+// `npm run collect:once` runs a collection without the scheduler.
+// STALE_OCCURRENCE_MINUTES (20) is above Hobby's 15-minute jitter plus start-up time and below
+// the shortest gap between occurrences of either schedule (30 minutes), so at most one
+// occurrence of a backlog is young enough to run.
 //
 // The claim is skipped (the job runs anyway, after one log line) when the
 // job_claims table is missing because 0004_feed_jobs_limits.sql is not
-// applied yet, or when the database cannot be reached; both jobs also refuse
-// to start while another run of theirs is in progress (collection_runs).
+// applied yet, or when the database cannot be reached. Different occurrences
+// (a manual run during a scheduled one) each claim their own execution id;
+// both jobs refuse to start while another run of theirs is in progress
+// (collection_runs; atomic with 0004's collection_runs_one_running_idx).
 // A failed run is not re-run for the same execution; the next scheduled run
 // picks up where it stopped.
 //
@@ -45,6 +61,16 @@ export interface ScheduledJobOptions {
   /** The service-role client for the claim; null skips the claim. Injected for tests. */
   db?: () => AdminClient | null;
   log?: (line: string) => void;
+  /** The clock (epoch ms) for the staleness check. Injected for tests. */
+  now?: () => number;
+}
+
+/** An occurrence delivered more than this long after its scheduledAt is skipped (a backlog). */
+export const STALE_OCCURRENCE_MINUTES = 20;
+
+/** Minutes between the occurrence's nominal time and `nowMs` (negative when it is in the future). */
+export function occurrenceAgeMinutes(metadata: Pick<ScheduleMetadata, "scheduledAt">, nowMs: number): number {
+  return (nowMs - metadata.scheduledAt.getTime()) / 60_000;
 }
 
 /** Equal strings, compared in constant time whatever their lengths (both sides are hashed first). */
@@ -102,9 +128,18 @@ export function scheduledJob(
 ): (request: Request) => Promise<Response> {
   const log = options.log ?? ((line: string) => console.log(line));
   const getDb = options.db ?? (() => (adminConfigured() ? createAdminClient() : null));
+  const now = options.now ?? (() => Date.now());
 
   const dispatch = handleSchedule(async (metadata) => {
     if (metadata.name !== scheduleName) throw new WrongScheduleError(metadata.name);
+    const age = occurrenceAgeMinutes(metadata, now());
+    if (age > STALE_OCCURRENCE_MINUTES) {
+      log(
+        `[${job}] skipped execution ${metadata.executionId} of "${metadata.name}": scheduled for ${metadata.scheduledAt.toISOString()}, ` +
+          `${Math.round(age)} minutes ago (over ${STALE_OCCURRENCE_MINUTES}; a backlog after an outage). A newer occurrence runs instead.`,
+      );
+      return;
+    }
     const claim = await claimExecution(getDb(), job, metadata, log);
     if (claim === "duplicate") {
       log(`[${job}] execution ${metadata.executionId} of "${metadata.name}" was already claimed; skipping the duplicate delivery`);

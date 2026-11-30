@@ -11,9 +11,14 @@ import { signupsOpen } from "./signups";
 // so the code verifier cookie (PKCE) is set by the same server that later
 // exchanges the code in app/auth/callback/route.ts.
 //
-// With BIDPILOT_SIGNUPS=closed (app/login/signups.ts) no account is created:
-// Supabase refuses an unknown address, and the form answers exactly as for a
-// sent link, so it never tells whether an address has an account.
+// With BIDPILOT_SIGNUPS=closed (app/login/signups.ts) no account is created,
+// and the form never tells whether an address has an account. Supabase does
+// answer differently: an unknown address is refused at once (otp_disabled),
+// while only an address with an account reaches the mail step, with its
+// per-address resend limit, SMTP errors and the time sending takes. So in
+// closed mode every answer is "sent" except for errors that hit every address
+// alike (Auth unreachable, the per-IP request limit), and every answer after
+// the Auth call takes at least CLOSED_MIN_MS from the start of the request.
 
 export type LoginState =
   | { status: "idle"; email: string; error?: undefined }
@@ -45,11 +50,33 @@ async function requestOrigin(): Promise<string | null> {
   return `${proto}://${host}`;
 }
 
-/** Supabase's answer to `shouldCreateUser: false` for an address without an account. */
-function isNoAccount(error: unknown): boolean {
-  if (!isAuthApiError(error)) return false;
-  if (error.code === "otp_disabled" || error.code === "signup_disabled" || error.code === "user_not_found") return true;
-  return /signups? not allowed/i.test(error.message);
+/**
+ * Closed mode answers no sooner than this after the request arrived, so the
+ * mail send that only a known address triggers does not show in the timing.
+ * Sending through SMTP usually takes well under a second.
+ */
+const CLOSED_MIN_MS = 2_000;
+
+async function padFrom(startedAt: number, minMs: number): Promise<void> {
+  const wait = startedAt + minMs - Date.now();
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
+/**
+ * Errors that hit every address alike, so showing them while sign-ups are
+ * closed tells nothing about which addresses have accounts: Auth could not
+ * be reached, or this IP sent too many requests (over_request_rate_limit;
+ * the per-address over_email_send_rate_limit is different).
+ */
+function sameForEveryAddress(error: unknown): boolean {
+  if (isAuthRetryableFetchError(error)) return true;
+  return isAuthApiError(error) && error.code === "over_request_rate_limit";
+}
+
+/** What may be logged about an Auth error: its code, never the address or message. */
+function codeOf(error: unknown): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && code ? code : "no code";
 }
 
 function messageFor(error: unknown): string {
@@ -75,6 +102,7 @@ function messageFor(error: unknown): string {
 }
 
 export async function requestMagicLink(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  const startedAt = Date.now();
   const raw = formData.get("email");
   const email = typeof raw === "string" ? raw.trim() : "";
   const shown = email.slice(0, 254);
@@ -92,18 +120,31 @@ export async function requestMagicLink(_prev: LoginState, formData: FormData): P
   // {{ .RedirectTo }} can append its own parameters with "&" (docs/AUTH.md).
   const emailRedirectTo = `${origin}/auth/callback?next=${encodeURIComponent(next)}`;
   const open = signupsOpen();
-  const { error } = await supabase.auth.signInWithOtp({
-    email: parsed.data,
-    options: { emailRedirectTo, shouldCreateUser: open },
-  });
-  if (error && !open && isNoAccount(error)) {
-    // Invitation only: the same answer as a sent link (the page says to ask for an invitation).
-    console.info("[auth] magic link not sent: no account and sign-ups are closed");
-    return { status: "sent", email: parsed.data };
+  let error: unknown = null;
+  try {
+    ({ error } = await supabase.auth.signInWithOtp({
+      email: parsed.data,
+      options: { emailRedirectTo, shouldCreateUser: open },
+    }));
+  } catch (err) {
+    error = err;
   }
+
+  if (!open) {
+    // Invitation only: the same answer, at the same pace, for every address
+    // (the page says to ask for an invitation when no mail arrives).
+    let state: LoginState = { status: "sent", email: parsed.data };
+    if (error) {
+      console.info("[auth] magic link not sent (sign-ups closed):", codeOf(error));
+      if (sameForEveryAddress(error)) state = { status: "error", email: shown, error: messageFor(error) };
+    }
+    await padFrom(startedAt, CLOSED_MIN_MS);
+    return state;
+  }
+
   if (error) {
     // The code only: never the address.
-    console.warn("[auth] magic link not sent:", error.code ?? error.name);
+    console.warn("[auth] magic link not sent:", codeOf(error));
     return { status: "error", email: shown, error: messageFor(error) };
   }
   return { status: "sent", email: parsed.data };

@@ -62,29 +62,6 @@ export async function watchedFromAnySource(ids: readonly string[], live?: DataSo
   });
 }
 
-/** Reuse the list fetched to decide the mode, instead of querying twice. */
-function withFirstList(live: DataSource, first: BidList): DataSource {
-  let pending: BidList | null = first;
-  return {
-    mode: live.mode,
-    listBids: () => {
-      if (pending) {
-        const list = pending;
-        pending = null;
-        return Promise.resolve(list);
-      }
-      return live.listBids();
-    },
-    getBid: (id) => live.getBid(id),
-    listPrespecs: () => live.listPrespecs(),
-    getWatchedBids: (ids) => live.getWatchedBids(ids),
-    getViewer: () => live.getViewer(),
-    getProfile: () => live.getProfile(),
-    getWatchlist: () => live.getWatchlist(),
-    lastCollectedAt: () => live.lastCollectedAt(),
-  };
-}
-
 /**
  * Demo notices with live accounts: used when Supabase is configured but has
  * no open notice to show (or the notice query failed). The viewer stays
@@ -96,6 +73,7 @@ function withDemoNotices(live: DataSource): DataSource {
   return {
     mode: "demo",
     listBids: () => demoSource.listBids(),
+    hasOpenBids: () => demoSource.hasOpenBids(),
     getBid: (id) => (isDemoBidId(id) ? demoSource.getBid(id) : live.getBid(id)),
     listPrespecs: () => demoSource.listPrespecs(),
     getWatchedBids: (ids) => watchedFromAnySource(ids, live),
@@ -123,9 +101,12 @@ async function selectSource(): Promise<DataSource> {
   }
   if (!live) return demoSource;
 
+  // A one-row probe with the feed's filters: every page asks for the source,
+  // and most of them never show the feed. Pages that do (/, /company) list
+  // the notices themselves, and show an empty or error state when that list
+  // comes back empty or fails; the mode is never switched mid-request.
   try {
-    const first = await live.listBids();
-    if (first.bids.length > 0) return withFirstList(live, first);
+    if (await live.hasOpenBids()) return live;
     console.warn("[data] no open live notices yet; showing demo notices with live accounts");
   } catch (err) {
     unstable_rethrow(err);
@@ -135,10 +116,26 @@ async function selectSource(): Promise<DataSource> {
 }
 
 /**
+ * The notice list for a page that shows it, or null when it cannot be read
+ * (logged), so the page can show its own error state instead of throwing.
+ */
+export async function listBidsOrNull(ds: DataSource, where: string): Promise<BidList | null> {
+  try {
+    return await ds.listBids();
+  } catch (err) {
+    unstable_rethrow(err);
+    console.error(`[${where}] notices unavailable:`, errorText(err).slice(0, 200));
+    return null;
+  }
+}
+
+/**
  * The data source for this request: live Supabase data when it is configured
  * and has at least one open notice. Otherwise the notices come from the
  * fictional demo set, while a configured Supabase still serves the viewer,
  * their profile and their watchlist. Never throws for data problems in
- * choosing (logs and falls back). Memoized per request.
+ * choosing (logs and falls back). Memoized per request. Choosing reads at
+ * most one notice row; a page that shows the feed lists it itself (see
+ * listBidsOrNull).
  */
 export const getDataSource: () => Promise<DataSource> = cache(selectSource);

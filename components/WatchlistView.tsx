@@ -9,6 +9,7 @@ import { matchEvery } from "@/lib/domain/match";
 import { shortDate } from "@/lib/domain/format";
 import { BidCard } from "./BidCard";
 import { SignInHint } from "./account";
+import { useAppInfo } from "./app-context";
 import { useWorkspace } from "./workspace";
 
 // 관심 공고. The workspace's watchlist (account or browser) decides which ids
@@ -31,6 +32,9 @@ const closeMs = (w: WatchedBid) => (w.bid ? Date.parse(w.bid.closeAt) : 0) || 0;
 
 export function WatchlistView({ initial, listFailed, now }: { initial: WatchedBid[]; listFailed: boolean; now: string }) {
   const { profile, watchlist, toggleWatch, store } = useWorkspace();
+  // While the pages show demo notices, this list can hold live ones too (a
+  // live id still opens from Supabase), so each card says where it is from.
+  const { mode } = useAppInfo();
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const nowDate = useMemo(() => new Date(now), [now]);
@@ -175,7 +179,14 @@ export function WatchlistView({ initial, listFailed, now }: { initial: WatchedBi
               <ul className="card-list">
                 {open.map((m) => (
                   <li key={m.bid.id}>
-                    <BidCard match={m} watched onToggleWatch={unwatch} companyName={profile.companyName} now={now} />
+                    <BidCard
+                      match={m}
+                      watched
+                      onToggleWatch={unwatch}
+                      companyName={profile.companyName}
+                      now={now}
+                      showOrigin={mode === "demo"}
+                    />
                   </li>
                 ))}
               </ul>

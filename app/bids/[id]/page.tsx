@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import { cache } from "react";
-import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
-import { CloudOff, RotateCw } from "lucide-react";
 import { getDataSource } from "@/lib/data";
 import type { Bid } from "@/lib/domain/types";
 import { BidDetail } from "@/components/BidDetail";
+import { LoadFailed } from "@/components/LoadFailed";
 
 // 공고 상세. The verdict is computed in the browser from the viewer's profile;
 // this page sends the full notice. A notice that does not exist is a 404; a
@@ -50,7 +49,17 @@ export default async function BidPage({ params }: { params: Promise<{ id: string
   const id = decodeId(raw);
   const loaded = await loadBid(id);
   if (loaded.status === "missing") notFound();
-  if (loaded.status === "failed") return <LoadFailed href={`/bids/${encodeURIComponent(id)}`} />;
+  if (loaded.status === "failed") {
+    return (
+      <LoadFailed
+        eyebrow="공고 상세"
+        title="공고를 불러오지 못했어요"
+        lede="공고 데이터에 잠시 연결하지 못했어요. 공고가 없어진 것은 아니니 잠시 뒤 다시 시도해 주세요."
+        retryHref={`/bids/${encodeURIComponent(id)}`}
+        back={{ href: "/", label: "오늘 공고로 돌아가기" }}
+      />
+    );
+  }
   const { bid } = loaded;
 
   let prespecNo: string | undefined;
@@ -60,29 +69,4 @@ export default async function BidPage({ params }: { params: Promise<{ id: string
   }
 
   return <BidDetail key={bid.id} bid={bid} prespecNo={prespecNo} now={new Date().toISOString()} />;
-}
-
-/** A plain link reloads the page, so retrying works without JavaScript too. */
-function LoadFailed({ href }: { href: string }) {
-  return (
-    <div className="page">
-      <header className="page__head">
-        <p className="eyebrow">
-          <CloudOff aria-hidden="true" size={14} /> 공고 상세
-        </p>
-        <h1 className="page__title">공고를 불러오지 못했어요</h1>
-        <p className="page__lede">
-          공고 데이터에 잠시 연결하지 못했어요. 공고가 없어진 것은 아니니 잠시 뒤 다시 시도해 주세요.
-        </p>
-        <div className="crash__actions">
-          <a href={href} className="btn btn--accent">
-            <RotateCw aria-hidden="true" size={16} /> 다시 시도
-          </a>
-          <Link href="/" className="btn btn--ghost">
-            오늘 공고로 돌아가기
-          </Link>
-        </div>
-      </header>
-    </div>
-  );
 }

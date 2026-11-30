@@ -4,8 +4,8 @@
 import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import type { G2bClient, ListResult, QueryParams } from "./client";
-import { runCollect, ZERO_NOTICE_WARNING } from "./collect";
-import type { G2bItem } from "./envelope";
+import { NO_SW_NOTICE_WARNING, RUN_IN_PROGRESS_REASON, runCollect, UNREADABLE_NOTICES_WARNING, ZERO_NOTICE_WARNING } from "./collect";
+import { G2bQuotaError, type G2bItem } from "./envelope";
 import { INQRY_DIV, OPS, type ServiceSpec } from "./spec";
 import {
   ITEM_CANCELLED,
@@ -50,7 +50,13 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
     if (op !== "select") writes.push({ table, op, payload });
     if (op === "select") return { data: match().map((r) => project(r, columns)), error: null };
     if (op === "insert") {
-      const row: Row = { id: ++seq, started_at: now(), fetched: 0, kept: 0, upserted: 0, ...(payload as Row) };
+      const p = payload as Row;
+      // 0004 collection_runs_one_running_idx: one 'running' row per (job, coalesce(track, '')).
+      if (table === "collection_runs" && !opts.withoutMigration0004 && p.status === "running") {
+        const busy = [...t.values()].some((r) => r.status === "running" && r.job === p.job && (r.track ?? "") === (p.track ?? ""));
+        if (busy) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "collection_runs_one_running_idx"' } };
+      }
+      const row: Row = { id: ++seq, started_at: now(), fetched: 0, kept: 0, upserted: 0, ...p };
       t.set(String(row.id), row);
       return { data: single ? row : [row], error: null };
     }
@@ -76,6 +82,11 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
       for (const r of rows) Object.assign(r, payload);
       return { data: rows, error: null };
     }
+    if (op === "delete") {
+      const rows = match();
+      for (const [k, r] of t) if (rows.includes(r)) t.delete(k);
+      return { data: rows, error: null };
+    }
     throw new Error(`op ${op}`);
   }
 
@@ -92,6 +103,7 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
         insert: (p: unknown) => ((op = "insert"), (payload = p), b),
         upsert: (p: unknown, o?: typeof options) => ((op = "upsert"), (payload = p), (options = o), b),
         update: (p: unknown) => ((op = "update"), (payload = p), b),
+        delete: () => ((op = "delete"), b),
         eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), b),
         in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), b),
         gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
@@ -214,6 +226,8 @@ function scriptedApi(script: {
   license?: G2bItem[];
   region?: G2bItem[];
   onCall?: (operation: string, params: QueryParams) => void;
+  /** An error to throw for this request, if any. */
+  fail?: (operation: string, params: QueryParams) => Error | null;
 }): G2bClient & { calls: { operation: string; params: QueryParams }[] } {
   const calls: { operation: string; params: QueryParams }[] = [];
   const result = (items: G2bItem[]): ListResult => ({ items, totalCount: items.length, pages: 1, truncated: false, variant: "2025" });
@@ -223,6 +237,8 @@ function scriptedApi(script: {
     async list(_s: ServiceSpec, operation: string, params: QueryParams) {
       calls.push({ operation, params });
       script.onCall?.(operation, params);
+      const failure = script.fail?.(operation, params);
+      if (failure) throw failure;
       const div = params.inqryDiv;
       if (operation === OPS.bidListServc) return result((div === INQRY_DIV.registered ? script.registered : script.changed) ?? []);
       if (operation === OPS.bidLicenseLimit || operation === OPS.bidRegion) {
@@ -287,6 +303,189 @@ describe("runCollect: what is written, and when", () => {
     expect(perNotice).toContainEqual([OPS.bidLicenseLimit, OLD_NO]);
     expect((row.requirements as Row[]).map((r) => r.id)).toContain("license");
     expect(s.steps[1]).toMatchObject({ name: "bids-changed", kept: 1, inserted: 0, upserted: 1 });
+
+    // Later runs that do not look it up keep the rows read (raw.licenseLimit), so it is not
+    // taken for "never looked up" again: per-notice 면허 lookups over three runs are [1, 0, 0].
+    const lookups = [perNotice.filter((c) => c[0] === OPS.bidLicenseLimit && c[1] === OLD_NO).length];
+    for (let run = 0; run < 2; run++) {
+      let afterFirstWrite: unknown = "not seen";
+      const again = scriptedApi({
+        registered: [ITEM_NEGOTIATION],
+        changed: [ITEM_OLD_CHANGED],
+        license: [...LICENSE_ROWS, OLD_LICENSE],
+        region: REGION_ROWS,
+        // The 면허제한 range call comes right after the first write.
+        onCall: (operation, params) => {
+          if (operation === OPS.bidLicenseLimit && params.inqryDiv !== INQRY_DIV.byNumber) afterFirstWrite = (tables.bids.get(`${OLD_NO}-000`)!.raw as Row).licenseLimit;
+        },
+      });
+      await runCollect({ now: new Date(NOW.getTime() + (run + 1) * 5 * 3_600_000), client: again, db, log: () => {}, includePrespecs: false, force: true });
+      lookups.push(again.calls.filter((c) => c.params.inqryDiv === INQRY_DIV.byNumber && c.operation === OPS.bidLicenseLimit && c.params.bidNtceNo === OLD_NO).length);
+      expect(afterFirstWrite).toEqual([OLD_LICENSE]);
+      expect((tables.bids.get(`${OLD_NO}-000`)!.raw as Row).licenseLimit).toEqual([OLD_LICENSE]);
+    }
+    expect(lookups).toEqual([1, 0, 0]);
+    expect(tables.bids.get(`${OLD_NO}-000`)!.is_sw).toBe(true);
+  });
+
+  it("keeps an extracted notice's 참가가능지역 when a run does not look the region up (list fallback is not a change)", async () => {
+    const { db, tables } = memoryDb();
+    const item = { ...ITEM_NEGOTIATION, prtcptLmtRgnNm: "경기도" };
+    const region = [{ bidNtceNo: "R26BK90000101", bidNtceOrd: "000", prtcptPsblRgnNm: "경기도 수원시" }];
+    const id = "R26BK90000101-000";
+    const regionItem = () => (tables.bids.get(id)!.requirements as Row[]).find((r) => r.id === "region") as { rule: unknown; source: { label: string } };
+
+    await runCollect({ now: NOW, client: scriptedApi({ registered: [item], license: LICENSE_ROWS, region }), db, log: () => {}, includePrespecs: false });
+    expect(regionItem()).toMatchObject({ rule: { type: "region", allowed: ["경기도 수원시"] }, source: { label: "참가가능지역정보" } });
+    const looked = regionItem();
+    const extractedAt = "2026-11-30T05:40:00.000Z";
+    const row = tables.bids.get(id)!;
+    Object.assign(row, {
+      requirements_status: "extracted",
+      summary: "요약",
+      updated_at: extractedAt,
+      requirements: [...(row.requirements as Row[]), { id: "x", title: "x", rule: { type: "manual", reason: "r" }, source: { kind: "attachment", label: "l", quote: "q" } }],
+    });
+
+    const runs = [
+      // the 지역 range fails (no per-notice lookup: this notice was looked up before)
+      { client: scriptedApi({ registered: [item], license: LICENSE_ROWS, region, fail: (op, p) => (op === OPS.bidRegion && p.inqryDiv !== INQRY_DIV.byNumber ? new Error("region range down") : null) }) },
+      // the API is slow: no optional lookup at all
+      { client: scriptedApi({ registered: [item], license: LICENSE_ROWS, region }), budgetMs: -1 },
+      // the range works again
+      { client: scriptedApi({ registered: [item], license: LICENSE_ROWS, region }) },
+    ];
+    for (const r of runs) {
+      const s = await runCollect({ now: NOW, db, log: () => {}, includePrespecs: false, force: true, ...r });
+      expect(s.steps[0].preserved).toBe(1);
+      expect(tables.bids.get(id)).toMatchObject({ requirements_status: "extracted", summary: "요약", updated_at: extractedAt });
+      expect(regionItem()).toEqual(looked);
+      expect((tables.bids.get(id)!.raw as Row).region).toEqual(region);
+    }
+  });
+
+  it("looks up the 참가가능지역 of a stored notice that only has the list's 참가제한지역", async () => {
+    const { db, tables } = memoryDb();
+    const item = { ...ITEM_OLD_CHANGED, bidNtceNm: "2027년 정보시스템 유지관리 용역", prtcptLmtRgnNm: "경기도" };
+    tables.bids.set(`${OLD_NO}-000`, {
+      id: `${OLD_NO}-000`,
+      bid_no: OLD_NO,
+      bid_ord: "000",
+      is_sw: true,
+      changed_at: "2026-11-30T00:00:00.000Z",
+      requirements_status: "api_only",
+      requirements: [{ id: "region", title: "참가 가능 지역", rule: { type: "region", allowed: ["경기"] }, source: { kind: "api", label: "입찰공고 참가제한지역", quote: "경기도 소재 업체" } }],
+      raw: { item: {}, licenseLimit: [OLD_LICENSE], region: null },
+      attachments: [],
+      keywords: [],
+      scope: [],
+      updated_at: "2026-11-30T00:10:00.000Z",
+    });
+    const rows = [{ bidNtceNo: OLD_NO, bidNtceOrd: "000", prtcptPsblRgnNm: "경기도" }, { bidNtceNo: OLD_NO, bidNtceOrd: "000", prtcptPsblRgnNm: "서울특별시" }];
+    const api = scriptedApi({ changed: [item], region: rows });
+    await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(api.calls.some((c) => c.operation === OPS.bidRegion && c.params.inqryDiv === INQRY_DIV.byNumber && c.params.bidNtceNo === OLD_NO)).toBe(true);
+    const region = (tables.bids.get(`${OLD_NO}-000`)!.requirements as Row[]).find((r) => r.id === "region");
+    expect(region).toMatchObject({ rule: { type: "region", allowed: ["경기", "서울"] }, source: { label: "참가가능지역정보" } });
+  });
+
+  it("writes a new 차수 (취소공고) of a stored notice that is SW only through 1468, while 면허제한 cannot be read", async () => {
+    const { db, tables } = memoryDb();
+    tables.bids.set(`${OLD_NO}-000`, {
+      id: `${OLD_NO}-000`,
+      bid_no: OLD_NO,
+      bid_ord: "000",
+      title: "2027년 업무 효율화 용역",
+      is_sw: true,
+      notice_kind: "등록공고",
+      changed_at: null,
+      close_at: "2026-12-11T01:00:00.000Z",
+      requirements_status: "extracted",
+      requirements: [],
+      raw: { item: {}, licenseLimit: [OLD_LICENSE], region: null },
+      attachments: [],
+      keywords: [],
+      scope: [],
+      updated_at: "2026-11-25T00:00:00.000Z",
+    });
+    const cancelled = { ...ITEM_OLD_CHANGED, bidNtceOrd: "001", ntceKindNm: "취소공고", bidNtceDt: "2026-11-30 09:00:00", chgDt: "2026-11-30 09:00:00", chgNtceRsn: "사업 취소" };
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION, cancelled], changed: [cancelled], fail: (op) => (op === OPS.bidLicenseLimit ? new G2bQuotaError("일일 트래픽 초과") : null) });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("ok");
+    expect(tables.bids.get(`${OLD_NO}-001`)).toMatchObject({ notice_kind: "취소공고", is_sw: true, requirements_status: "api_only" });
+
+    // bids_current (0004): the latest 차수 of each 공고번호, then `cancelled` is filtered out.
+    const all = [...tables.bids.values()];
+    const latest = (rows: Row[]) => {
+      const out = new Map<string, Row>();
+      for (const r of rows) if (!out.has(String(r.bid_no)) || String(r.bid_ord) > String(out.get(String(r.bid_no))!.bid_ord)) out.set(String(r.bid_no), r);
+      return [...out.values()];
+    };
+    const open = (rows: Row[]) => latest(rows).filter((r) => !/취소/.test(String(r.notice_kind ?? "")));
+    expect(open(all).map((r) => r.bid_no)).not.toContain(OLD_NO);
+    // The query used before 0004 filters is_sw first; the 취소 차수 is SW, so it still wins.
+    expect(open(all.filter((r) => r.is_sw === true)).map((r) => r.bid_no)).not.toContain(OLD_NO);
+  });
+
+  it("looks up 면허제한 for a new 차수 of a stored 공고번호 before other notices that might be SW", async () => {
+    const { db, tables } = memoryDb();
+    tables.bids.set(`${OLD_NO}-000`, { id: `${OLD_NO}-000`, bid_no: OLD_NO, bid_ord: "000", is_sw: true, requirements_status: "extracted", requirements: [], raw: {}, attachments: [], keywords: [], scope: [] });
+    const amended = { ...ITEM_OLD_CHANGED, bidNtceOrd: "001", bidNtceDt: "2026-11-30 09:00:00", bidClseDt: "2026-12-20 10:00:00" };
+    // Not SW by its title either, closing sooner: it would come first if urgency alone decided.
+    const maybe = { ...ITEM_OLD_CHANGED, bidNtceNo: "R26BK90000707", ntceKindNm: "등록공고", bidNtceDt: "2026-11-30 08:00:00", bidClseDt: "2026-12-04 10:00:00", chgDt: "" };
+    const amendedLicense = { ...OLD_LICENSE, bidNtceOrd: "001" };
+    const api = scriptedApi({
+      registered: [maybe, amended],
+      license: [amendedLicense],
+      fail: (op, p) => (op === OPS.bidLicenseLimit && p.inqryDiv !== INQRY_DIV.byNumber ? new Error("range rejected") : null),
+    });
+    await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    const order = api.calls.filter((c) => c.operation === OPS.bidLicenseLimit && c.params.inqryDiv === INQRY_DIV.byNumber).map((c) => c.params.bidNtceNo);
+    expect(order).toEqual([OLD_NO, "R26BK90000707"]);
+    expect(tables.bids.get(`${OLD_NO}-001`)).toMatchObject({ is_sw: true });
+    expect(tables.bids.has("R26BK90000707-000")).toBe(false);
+  });
+
+  it("keeps the is_sw a stored 변경 차수 got from its own 면허제한 when a later run cannot read it", async () => {
+    const { db, tables } = memoryDb();
+    tables.bids.set(`${OLD_NO}-000`, {
+      id: `${OLD_NO}-000`,
+      bid_no: OLD_NO,
+      bid_ord: "000",
+      title: "2027년 업무 효율화 용역",
+      is_sw: true,
+      notice_kind: "등록공고",
+      changed_at: null,
+      close_at: "2026-12-11T01:00:00.000Z",
+      requirements_status: "extracted",
+      requirements: [],
+      raw: { item: {}, licenseLimit: [OLD_LICENSE], region: null },
+      attachments: [],
+      keywords: [],
+      scope: [],
+      updated_at: "2026-11-25T00:00:00.000Z",
+    });
+    // The 변경 drops 1468: its own 면허제한 lists another 업종 only.
+    const amended = { ...ITEM_OLD_CHANGED, bidNtceOrd: "001", bidNtceDt: "2026-11-30 09:00:00" };
+    const amendedLicense = { bidNtceNo: OLD_NO, bidNtceOrd: "001", lmtGrpNo: "1", lcnsLmtNm: "정보통신공사업/0036", permsnIndstrytyList: "" };
+    const runs: ((op: string, p: QueryParams) => Error | null)[] = [
+      () => null, // read
+      (op, p) => (op === OPS.bidLicenseLimit && p.inqryDiv !== INQRY_DIV.byNumber ? new Error("range down") : null), // not read
+      () => null, // read again
+    ];
+    const seen: unknown[] = [];
+    for (const fail of runs) {
+      await runCollect({ now: NOW, client: scriptedApi({ changed: [amended], license: [amendedLicense], fail }), db, log: () => {}, includePrespecs: false, force: true });
+      const row = tables.bids.get(`${OLD_NO}-001`)!;
+      seen.push([row.is_sw, (row.raw as Row).licenseLimit !== null]);
+    }
+    expect(seen).toEqual([
+      [false, true],
+      [false, true],
+      [false, true],
+    ]);
+    // The 1468-only 차수 it amends is untouched.
+    expect(tables.bids.get(`${OLD_NO}-000`)!.is_sw).toBe(true);
   });
 
   it("writes the notice list before the optional lookups start", async () => {
@@ -338,6 +537,94 @@ describe("runCollect: what is written, and when", () => {
     expect(tables.collection_runs.get("91")?.status).toBe("running"); // another job's row
     // A run started 2 minutes ago may still be going: this run skips.
     expect(s.status).toBe("skipped");
+  });
+});
+
+describe("runCollect: another run in progress (0004 unique index on running rows)", () => {
+  const otherRun = (track: string): Row => ({ id: 500, job: "collect", track, status: "running", started_at: new Date(Date.now() - 60_000).toISOString() });
+
+  it("skips without a trace when its first running row collides, even when forced", async () => {
+    const { db, tables } = memoryDb();
+    tables.collection_runs.set("500", otherRun("bids-registered"));
+    const lines: string[] = [];
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION] });
+    const s = await runCollect({ now: NOW, client: api, db, log: (l) => lines.push(l), includePrespecs: false, force: true });
+    expect(s).toMatchObject({ status: "skipped", reason: RUN_IN_PROGRESS_REASON });
+    expect([...tables.collection_runs.keys()]).toEqual(["500"]);
+    expect(tables.collection_runs.get("500")?.status).toBe("running");
+    expect(api.calls).toHaveLength(0);
+    expect(tables.bids.size).toBe(0);
+    expect(lines.join("\n")).toContain("another collect run is in progress");
+  });
+
+  it("removes its own first row when the second one collides", async () => {
+    const { db, tables } = memoryDb();
+    tables.collection_runs.set("500", otherRun("bids-changed"));
+    const s = await runCollect({ now: NOW, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
+    expect(s.status).toBe("skipped");
+    expect([...tables.collection_runs.keys()]).toEqual(["500"]);
+  });
+
+  it("skips only the 사전규격 step another run is in", async () => {
+    const { db, tables } = memoryDb();
+    tables.collection_runs.set("500", otherRun("prespecs-registered"));
+    const s = await runCollect({ now: NOW, client: fakeApi(), db, log: () => {}, force: true });
+    expect(s.status).toBe("ok");
+    expect(s.steps.map((st) => [st.name, st.status])).toEqual([
+      ["bids-registered", "ok"],
+      ["bids-changed", "ok"],
+      ["prespecs-registered", "skipped"],
+      ["prespecs-changed", "ok"],
+    ]);
+    expect(tables.collection_runs.get("500")?.status).toBe("running");
+  });
+
+  it("relies on the recent-run check on a database without the index (pre-0004)", async () => {
+    const { db, tables } = memoryDb({ withoutMigration0004: true });
+    tables.collection_runs.set("500", otherRun("bids-registered"));
+    const s = await runCollect({ now: NOW, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("skipped");
+    expect(s.reason).toContain("최근 20분");
+    // Without the index a forced run's insert succeeds next to the other running row.
+    const forced = await runCollect({ now: NOW, client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
+    expect(forced.status).toBe("ok");
+    expect([...tables.collection_runs.values()].filter((r) => r.track === "bids-registered")).toHaveLength(2);
+  });
+});
+
+describe("runCollect: notices fetched but none usable", () => {
+  it("warns when no fetched row can be read (field names do not match), whatever the day", async () => {
+    const { db, tables } = memoryDb();
+    const items = Array.from({ length: 200 }, (_, i) => {
+      const { bidNtceNm, ...rest } = ITEM_NEGOTIATION;
+      return { ...rest, bidNtceNo: `R26BK9${String(i).padStart(7, "0")}`, bidNtceNmX: bidNtceNm } as G2bItem;
+    });
+    const sunday = new Date("2026-11-29T05:35:00Z");
+    for (const now of [NOW, sunday]) {
+      const s = await runCollect({ now, client: scriptedApi({ registered: items, license: LICENSE_ROWS, region: REGION_ROWS }), db, log: () => {}, includePrespecs: false, force: true });
+      expect(s.status).toBe("warning");
+      expect(s.steps[0]).toMatchObject({ status: "warning", fetched: 200, kept: 0, warnings: [UNREADABLE_NOTICES_WARNING] });
+    }
+    const run = [...tables.collection_runs.values()].find((r) => r.track === "bids-registered")!;
+    expect(run).toMatchObject({ status: "warning", fetched: 200, kept: 0, error: `경고: ${UNREADABLE_NOTICES_WARNING}` });
+    expect(tables.bids.size).toBe(0);
+  });
+
+  it("warns when notices are read but none is SW over weekday business hours", async () => {
+    const { db, tables } = memoryDb();
+    const notSw = Array.from({ length: 30 }, (_, i) => ({ ...ITEM_NOT_SW, bidNtceNo: `R26BK8${String(i).padStart(7, "0")}` }));
+    const s = await runCollect({ now: NOW, client: scriptedApi({ registered: notSw, license: LICENSE_ROWS, region: REGION_ROWS }), db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("warning");
+    expect(s.steps[0]).toMatchObject({ status: "warning", fetched: 30, kept: 0, warnings: [NO_SW_NOTICE_WARNING] });
+    const run = [...tables.collection_runs.values()].find((r) => r.track === "bids-registered")!;
+    expect(run.error).toBe(`경고: ${NO_SW_NOTICE_WARNING}`);
+    expect(NO_SW_NOTICE_WARNING).not.toBe(UNREADABLE_NOTICES_WARNING);
+    expect(NO_SW_NOTICE_WARNING).not.toBe(ZERO_NOTICE_WARNING);
+
+    // Over a weekend no SW notice is normal.
+    const monday = new Date("2026-11-29T22:10:00Z");
+    const weekend = await runCollect({ now: monday, client: scriptedApi({ registered: notSw }), db: memoryDb().db, log: () => {}, includePrespecs: false });
+    expect(weekend.status).toBe("ok");
   });
 });
 

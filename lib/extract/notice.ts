@@ -13,9 +13,19 @@ import "server-only";
 // - failed:      nothing readable or the model call failed in a way a later
 //                run may fix (timeouts, HTTP errors, blocked hosts, refusals,
 //                no attachments yet). The job (job.ts) retries a failed notice
-//                up to 3 attempts in all (extraction_meta.attempts); the
-//                collector sets it back to api_only, with a fresh count, only
-//                when the notice changes or gains attachments (lib/g2b/merge.ts).
+//                after a backoff (extraction_meta.next_retry_at), up to 3
+//                attempts in all (extraction_meta.attempts); the collector sets
+//                it back to api_only, with a fresh count, only when the notice
+//                changes or gains attachments (lib/g2b/merge.ts).
+//                `transient` on the result: every failure was of a kind that
+//                may go away (timeouts, connection errors, HTTP 5xx / 429 from
+//                the file server or Claude, an error page instead of the file).
+//                The job backs off without spending an attempt on it, up to
+//                FREE_TRANSIENT_FAILURES times. `network` as well: every failure
+//                was at the network level (no error page: the server did not
+//                answer), the only kind that counts toward stopping the run.
+// Nothing is written (update null) when the run's deadline cut the notice
+// off, or when Claude rejected the key / model / billing (the run stops).
 // Requirements are only rewritten on `extracted`; otherwise the collector's
 // API items stay and the engine adds its own "첨부 문서를 읽지 못함" item.
 
@@ -76,15 +86,32 @@ export interface NoticeResult {
   calledClaude: boolean;
   stopRun?: boolean;
   fatal?: string;
+  /** A `failed` result whose cause may go away by itself (see the top of this file). */
+  transient?: boolean;
+  /**
+   * A transient result whose every failure was at the network level: a timeout, a connection
+   * or DNS error, HTTP 5xx / 429 / 408 from the file server or from Claude. Not set for an error
+   * page received instead of the file: that server answered, and such pages (a login or viewer
+   * page) are often one notice's. The job stops the run after a few of these in a row (job.ts).
+   */
+  network?: boolean;
 }
 
-async function readOne(a: { name: string; url: string }, deps: NoticeDeps): Promise<{ outcome: FileOutcome; doc?: ExtractedDoc }> {
+/** One attachment read; `network`: its download failed at the network level (download.ts `transient`). */
+type ReadOutcome = { outcome: FileOutcome; doc?: ExtractedDoc; network?: boolean };
+
+async function readOne(a: { name: string; url: string }, deps: NoticeDeps): Promise<ReadOutcome> {
   const download = deps.download ?? downloadAttachment;
   const parse = deps.parse ?? parseDocument;
   const got = await download(a.url, { signal: deps.signal });
-  if (!got.ok) return { outcome: { name: a.name, url: a.url, status: got.status, error: got.error } };
+  if (!got.ok) {
+    const transient = got.transient === true;
+    return { outcome: { name: a.name, url: a.url, status: got.status, error: got.error, ...(transient ? { transient: true } : {}) }, ...(transient ? { network: true } : {}) };
+  }
   const parsed = await parse(got.bytes, got.contentType);
-  if (!parsed.ok) return { outcome: { name: a.name, url: a.url, status: parsed.status, kind: parsed.kind, error: parsed.error } };
+  if (!parsed.ok) {
+    return { outcome: { name: a.name, url: a.url, status: parsed.status, kind: parsed.kind, error: parsed.error, ...(parsed.transient ? { transient: true } : {}) } };
+  }
   return {
     outcome: { name: a.name, url: a.url, status: "ok", kind: parsed.kind, chars: parsed.chars, ...(parsed.cut ? { error: "파일 텍스트가 길어 앞부분만 사용" } : {}) },
     doc: { name: a.name, kind: parsed.kind, text: parsed.text },
@@ -96,6 +123,18 @@ export function unreadStatus(files: readonly FileOutcome[]): "failed" | "unsuppo
   const tried = files.filter((f) => f.status !== "skipped");
   if (tried.some((f) => f.status === "failed" || f.status === "blocked")) return "failed";
   return "unsupported";
+}
+
+/** True when every file that failed (or was blocked) failed in a way that may go away. */
+export function onlyTransientFailures(files: readonly FileOutcome[]): boolean {
+  const bad = files.filter((f) => f.status === "failed" || f.status === "blocked");
+  return bad.length > 0 && bad.every((f) => f.status === "failed" && f.transient === true);
+}
+
+/** True when every file that failed (or was blocked) failed to download at the network level. */
+function onlyNetworkFailures(read: readonly ReadOutcome[]): boolean {
+  const bad = read.filter((r) => r.outcome.status === "failed" || r.outcome.status === "blocked");
+  return bad.length > 0 && bad.every((r) => r.network === true);
 }
 
 export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): Promise<NoticeResult> {
@@ -123,8 +162,12 @@ export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): P
 
   const docs = read.flatMap((r) => (r.doc ? [r.doc] : []));
   if (docs.length === 0) {
-    const status = selected.length === 0 ? "unsupported" : unreadStatus(meta.files);
-    return finish(status, selected.length === 0 ? "읽을 수 있는 형식의 첨부가 없음" : "첨부 문서를 읽지 못함");
+    if (selected.length === 0) return finish("unsupported", "읽을 수 있는 형식의 첨부가 없음");
+    const status = unreadStatus(meta.files);
+    if (status === "failed" && onlyTransientFailures(meta.files)) {
+      return { ...finish("failed", "첨부 파일 서버의 일시 오류로 내려받지 못함"), transient: true, ...(onlyNetworkFailures(read) ? { network: true } : {}) };
+    }
+    return finish(status, "첨부 문서를 읽지 못함");
   }
 
   const apiReqs = apiRequirements(row.requirements).filter((r) => r.source.kind === "api");
@@ -143,11 +186,13 @@ export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): P
   if (answer.usage) meta.usage = answer.usage;
   if (answer.stopReason) meta.stopReason = answer.stopReason;
   if (!answer.ok) {
-    if (answer.stopRun) {
-      // Leave the notice as it is; the next run retries it.
+    if (answer.fatal || (answer.stopRun && !answer.transient)) {
+      // Leave the notice as it is (bad configuration, or the run's deadline); a later run retries it.
       meta.error = answer.error;
       return { update: null, status: null, meta, calledClaude: Boolean(answer.usage), stopRun: true, fatal: answer.fatal ? answer.error : undefined };
     }
+    // Claude's transient errors (timeout, connection error, 5xx, 429) are all network-level.
+    if (answer.transient) return { ...finish("failed", answer.error), transient: true, network: true, ...(answer.stopRun ? { stopRun: true } : {}) };
     return finish("failed", answer.error);
   }
 

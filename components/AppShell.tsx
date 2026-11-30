@@ -138,7 +138,9 @@ function Chrome({ children }: { children: ReactNode }) {
             입찰파일럿의 판정은 참고 자료이며 법률 자문을 대신하지 않습니다. 참여 전 공고 원문과 첨부 문서를 확인하세요.
           </p>
           {mode === "demo" ? (
-            <p>이 화면의 공고, 기관, 업체 이름은 모두 가상의 데모 데이터입니다.</p>
+            // Only what is marked: a live notice can still open while the
+            // feed shows demo notices, and it is labelled 실데이터.
+            <p>가상 데이터로 표시된 공고와 그 기관, 업체 이름은 모두 지어낸 데모 데이터입니다.</p>
           ) : (
             <p>
               출처: 조달청 나라장터(공공데이터포털).{" "}
@@ -190,6 +192,8 @@ export function AppShell({
           demoProfile={demoProfile}
           signedIn={userId !== null}
           mode={info.mode}
+          // authAvailable is supabaseConfigured(): saved live ids can be looked up.
+          liveAvailable={info.authAvailable}
         >
           <Chrome>{children}</Chrome>
         </WorkspaceProvider>

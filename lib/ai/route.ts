@@ -13,7 +13,8 @@ import "server-only";
 //   404  the notice is not in the live data (the bid is always loaded here
 //        from Supabase, never taken from the client, and never from the demo
 //        set, even while the pages show demo notices); 503 when it cannot be loaded
-//   429  today's per-user limit or the service-wide daily cap is used up
+//   429  today's per-user limit (smaller for an account younger than 7 days)
+//        or the service-wide daily cap is used up
 //        (usage.ts, 0003_ai_usage.sql, 0004_feed_jobs_limits.sql)
 //   then the model runs. Errors before the first word map to 429 / 503 / 502
 //   with a short Korean `{ error }` the client shows as is; once text has
@@ -35,7 +36,7 @@ import { BID_ID_PATTERN } from "../domain/ids";
 import type { Bid, Profile } from "../domain/types";
 import { matchBid } from "../domain/match";
 import { parseProfileInput } from "../data/profile-schema";
-import { consumeAiCall, type QuotaResult } from "./usage";
+import { NEW_ACCOUNT_DAYS, consumeAiCall, type QuotaResult, type QuotaUser } from "./usage";
 import { draftPrompt, memoPrompt, type WritePrompt } from "./prompts";
 
 export type AiKind = "draft" | "memo";
@@ -67,6 +68,8 @@ export const COPY = {
   notFound: "공고를 찾지 못해 초안을 만들지 못했어요.",
   loadFailed: "공고를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.",
   limit: (n: number) => `오늘 Claude 사용 한도(${n}회)를 모두 썼어요. 내일 다시 시도해 주세요.`,
+  newAccountLimit: (n: number) =>
+    `가입한 지 ${NEW_ACCOUNT_DAYS}일이 안 된 계정은 하루 ${n}회까지 Claude를 쓸 수 있어요. 오늘 한도를 모두 썼으니 내일 다시 시도해 주세요.`,
   globalLimit: "오늘 서비스 전체 사용 한도에 도달했어요. 기본 초안을 그대로 쓰거나 내일 다시 시도해 주세요.",
   rateLimited: "요청이 많아 잠시 멈췄어요. 1~2분 뒤에 다시 눌러 주세요.",
   busy: "Claude가 잠시 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.",
@@ -85,10 +88,10 @@ type StreamClient = { beta: { messages: Pick<Anthropic["beta"]["messages"], "str
 
 export interface AiDeps {
   configured: () => boolean;
-  /** The signed-in user's id, or null. */
-  userId: () => Promise<string | null>;
+  /** The signed-in user (id and Auth's created_at), or null. */
+  user: () => Promise<QuotaUser | null>;
   loadBid: (id: string) => Promise<Bid | null>;
-  consume: (userId: string, now: Date) => Promise<QuotaResult>;
+  consume: (user: QuotaUser, now: Date) => Promise<QuotaResult>;
   client: () => StreamClient;
   now: () => Date;
   model: () => string;
@@ -290,14 +293,14 @@ export function aiHandler(kind: AiKind, deps: AiDeps): (request: Request) => Pro
     if (!deps.configured()) return jsonError(503, COPY.unavailable);
     if (crossSite(request)) return jsonError(403, COPY.forbidden);
 
-    let userId: string | null;
+    let user: QuotaUser | null;
     try {
-      userId = await deps.userId();
+      user = await deps.user();
     } catch (err) {
       console.error(`[ai] auth check failed: ${err instanceof Error ? err.name : "unknown error"}`);
-      userId = null;
+      user = null;
     }
-    if (!userId) return jsonError(401, COPY.login);
+    if (!user?.id) return jsonError(401, COPY.login);
 
     const body = await readBody(request);
     if (!body.ok) return body.response;
@@ -316,9 +319,11 @@ export function aiHandler(kind: AiKind, deps: AiDeps): (request: Request) => Pro
     if (!bid) return jsonError(404, COPY.notFound);
 
     const now = deps.now();
-    const quota = await deps.consume(userId, now);
+    const quota = await deps.consume(user, now);
     if (!quota.ok) {
-      if (quota.reason === "limit") return jsonError(429, COPY.limit(quota.limit));
+      if (quota.reason === "limit") {
+        return jsonError(429, quota.newAccount ? COPY.newAccountLimit(quota.limit) : COPY.limit(quota.limit));
+      }
       if (quota.reason === "global") return jsonError(429, COPY.globalLimit);
       return jsonError(503, COPY.unavailable);
     }
@@ -339,18 +344,18 @@ export async function defaultDeps(): Promise<AiDeps> {
   const [{ createClient }, { getLiveSource }] = await Promise.all([import("../supabase/server"), import("../data")]);
   return {
     configured: () => Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
-    userId: async () => {
+    user: async () => {
       const supabase = await createClient();
       if (!supabase) return null;
       const { data, error } = await supabase.auth.getUser();
-      return error || !data.user ? null : data.user.id;
+      return error || !data.user ? null : { id: data.user.id, createdAt: data.user.created_at ?? null };
     },
     // Live notices only: demo notices are fictional and must not reach Claude.
     loadBid: async (id) => {
       const live = await getLiveSource();
       return live ? live.getBid(id) : null;
     },
-    consume: (userId, now) => consumeAiCall(userId, now),
+    consume: (user, now) => consumeAiCall(user, now),
     client: () => (shared ??= new Anthropic({ maxRetries: 1, timeout: 120_000 })),
     now: () => new Date(),
     model: () => writeModel(),

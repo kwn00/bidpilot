@@ -14,6 +14,9 @@ import "server-only";
 //   link-local, CGNAT, multicast or reserved ranges)
 // - redirects are followed by hand (at most 3), re-checking each target
 // - 20 s for the whole download, 15 MB at most (Content-Length and streamed)
+// A failure a later try may not hit (timeout, connection or DNS error, HTTP
+// 408 / 429 / 5xx) is marked `transient`; the job retries it after a backoff
+// without spending one of the notice's attempts (lib/extract/job.ts).
 
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -118,7 +121,12 @@ export interface DownloadOptions {
 
 export type DownloadResult =
   | { ok: true; bytes: Uint8Array; contentType: string | null; filename: string | null; finalUrl: string }
-  | { ok: false; status: "blocked" | "failed" | "unsupported"; error: string };
+  | { ok: false; status: "blocked" | "failed" | "unsupported"; error: string; transient?: boolean };
+
+/** HTTP statuses of a file server that is down, overloaded or rate limiting for now. */
+export function transientHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
 
 /** File name from a Content-Disposition header (RFC 6266 / 5987), or null. */
 export function dispositionFilename(header: string | null): string | null {
@@ -186,7 +194,7 @@ export async function downloadAttachment(rawUrl: string, options: DownloadOption
       try {
         addresses = await resolve(check.url.hostname);
       } catch {
-        return { ok: false, status: "failed", error: `호스트 주소를 찾지 못함(${check.url.hostname})` };
+        return { ok: false, status: "failed", error: `호스트 주소를 찾지 못함(${check.url.hostname})`, transient: true };
       }
       if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
         return { ok: false, status: "blocked", error: `공인 주소가 아닌 호스트(${check.url.hostname})` };
@@ -209,7 +217,7 @@ export async function downloadAttachment(rawUrl: string, options: DownloadOption
       }
       if (!res.ok) {
         await res.body?.cancel().catch(() => undefined);
-        return { ok: false, status: "failed", error: `HTTP ${res.status}` };
+        return { ok: false, status: "failed", error: `HTTP ${res.status}`, ...(transientHttpStatus(res.status) ? { transient: true } : {}) };
       }
       const length = Number(res.headers.get("content-length") ?? "");
       if (Number.isFinite(length) && length > maxBytes) {
@@ -228,6 +236,6 @@ export async function downloadAttachment(rawUrl: string, options: DownloadOption
     }
     return { ok: false, status: "failed", error: `리디렉션이 너무 많음(${MAX_REDIRECTS}회 초과)` };
   } catch (err) {
-    return { ok: false, status: "failed", error: abortReason(err, timeoutMs) };
+    return { ok: false, status: "failed", error: abortReason(err, timeoutMs), transient: true };
   }
 }

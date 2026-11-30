@@ -26,6 +26,12 @@ describe("demo data source", () => {
     expect(bids.every((b) => Date.parse(b.closeAt) > Date.parse("2026-12-31T01:00:00Z"))).toBe(true);
   });
 
+  it("has open notices to show, by the same rule as the list", async () => {
+    expect(await source.hasOpenBids()).toBe(true);
+    // The set is rebuilt for each day, so a later day has open notices too.
+    expect(await createDemoSource(() => new Date("2027-03-02T01:00:00Z")).hasOpenBids()).toBe(true);
+  });
+
   it("finds a notice by id and returns null for unknown ids", async () => {
     expect((await source.getBid("b01"))?.title).toContain("가람시 통합민원시스템");
     expect(await source.getBid("nope")).toBeNull();

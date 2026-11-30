@@ -26,17 +26,31 @@ import "server-only";
 // are closed well before the 300 s function limit. Rows a killed run left
 // "running" are closed as errors by the next run (lib/jobs/runs.ts).
 //
-// Which notices are written: SW ones (normalize.ts classifySw) and every
-// notice already in the database, whatever this run could classify; a 1468
-// licence can be the only SW signal, and it is unknown while 면허제한 is not read.
+// Which notices are written: SW ones (normalize.ts classifySw), every notice
+// already in the database, and every new 차수 of a 공고번호 already in the
+// database (a 변경 or 취소 of a stored notice), whatever this run could
+// classify; a 1468 licence can be the only SW signal, and it is unknown while
+// 면허제한 is not read. A new 차수 of a stored SW notice stays SW while its
+// 면허제한 was not read, and always when it is a 취소공고 (it may list no 업종).
+//
+// Concurrent runs: a run skips when another collect run started in the last
+// RECENT_RUN_MINUTES; with 0004 the 'running' row insert also fails (23505,
+// collection_runs_one_running_idx) when another run is in progress, and the
+// run then skips without leaving a row.
+//
+// Warnings (status "warning", the scheduled route fails the execution):
+//   - no registered notice at all over weekday business hours
+//   - notices fetched but none could be read (field names do not match)
+//   - registered notices read but none kept over weekday business hours (SW
+//     classification never matches)
 //
 // Budget per run, at numOfRows 999 (spec.ts PAGE_SIZE), per operation:
 //   공고 목록       2 tracks × ⌈~1,500 / 999⌉ ≈ 4 requests
 //   면허제한 (range) ~6,000–9,000 rows of every 업무구분 ≈ 7–10
 //   지역 (range)    ~3,000–5,000 rows ≈ 4–6
 //   per-notice      ≤ PER_NOTICE_LOOKUP_CAP (40) per operation: new SW notices first,
-//                   then stored open notices never looked up, then notices whose
-//                   title does not rule SW out (면허제한 only)
+//                   then stored open notices never looked up and new 차수 of stored
+//                   공고번호, then notices whose title does not rule SW out (면허제한 only)
 //   첨부 (v1.3)     ≤ 40, only for notices without URLs
 //   사전규격        2 tracks × 1 ≈ 2
 // ≈ 50 per operation per run at most; 4 runs a day ≤ 200 per operation, far
@@ -49,12 +63,23 @@ import type { Attachment } from "../domain/types";
 import { isoLocal, kstParts } from "../domain/format";
 import { parseRequirements } from "../db/mappers";
 import type { CollectionRunUpdate } from "../db/types";
-import { isMissingFunction, isMissingRelation, logOnce } from "../jobs/pg";
+import { isMissingFunction, isMissingRelation, isUniqueViolation, logOnce } from "../jobs/pg";
 import { expireStaleRuns, updateRun } from "../jobs/runs";
 import { createG2bClient, type G2bClient, type QueryParams } from "./client";
 import { G2bDeadlineError, G2bError, G2bKeyError, G2bQuotaError, redactSecret, type G2bItem } from "./envelope";
 import { mergeBid, mergeLinks, EXISTING_BID_COLUMNS, type ExistingBid, type MergeDecision } from "./merge";
-import { attachmentsFromRows, field, groupByNotice, noticeKey, normalizeBid, parseKst, type BidWrite, type NoticeFacts, type NormalizedBid } from "./normalize";
+import {
+  attachmentsFromRows,
+  field,
+  groupByNotice,
+  noticeKey,
+  normalizeBid,
+  parseKst,
+  REGION_LOOKUP_LABEL,
+  type BidWrite,
+  type NoticeFacts,
+  type NormalizedBid,
+} from "./normalize";
 import { normalizePrespec, type NormalizedPrespec, type PrespecWrite } from "./prespec";
 import {
   ATTACHMENT_FIELDS,
@@ -140,6 +165,12 @@ export const DEFAULT_DEADLINE_MS = 240_000;
 /** A registered track with no rows over at least this much weekday business time is a warning. */
 export const ZERO_NOTICE_MIN_BUSINESS_MINUTES = 180;
 export const ZERO_NOTICE_WARNING = "평일인데 등록 공고가 0건: API 조건 확인 필요";
+/** Rows came back but none had a readable 공고번호 and 공고명: the field names do not match. */
+export const UNREADABLE_NOTICES_WARNING = "받은 공고를 하나도 읽지 못함(공고번호·공고명 없음): 응답 필드 확인 필요";
+/** Registered notices were read but none was SW (or stored) over weekday business hours. */
+export const NO_SW_NOTICE_WARNING = "평일인데 SW 공고가 0건: 분류 조건 확인 필요";
+/** Why a run skipped because another one is in progress (the 'running' row insert hit 23505). */
+export const RUN_IN_PROGRESS_REASON = "다른 수집 작업이 실행 중이라 건너뜀";
 /** prune_closed_raw(p_days): raw payloads of notices closed longer ago than this are cleared. */
 export const PRUNE_AFTER_DAYS = 90;
 /** The first collect run at or after this KST hour prunes, once per KST day. */
@@ -339,6 +370,9 @@ async function recentRun(db: AdminClient): Promise<boolean> {
   return (data?.length ?? 0) > 0;
 }
 
+/** Another collect run has a 'running' row for this track (0004 collection_runs_one_running_idx). */
+class RunInProgressError extends Error {}
+
 async function startRun(db: AdminClient | null, step: StepSummary, from: Date, to: Date): Promise<number | null> {
   if (!db) return null;
   const { data, error } = await db
@@ -346,8 +380,17 @@ async function startRun(db: AdminClient | null, step: StepSummary, from: Date, t
     .insert({ job: "collect", track: step.name, window_from: from.toISOString(), window_to: to.toISOString(), status: "running" })
     .select("id")
     .single();
-  if (error) throw new Error(`collection_runs 기록 실패: ${error.message}`);
+  if (error) {
+    if (isUniqueViolation(error)) throw new RunInProgressError(step.name);
+    throw new Error(`collection_runs 기록 실패: ${error.message}`);
+  }
   return data.id;
+}
+
+/** Remove a run row this run inserted but will not use (it skips), so the skip leaves no trace. */
+async function discardRun(db: AdminClient, id: number, log: (line: string) => void): Promise<void> {
+  const { error } = await db.from("collection_runs").delete().eq("id", id);
+  if (error) log(`[collect] could not remove run row ${id}: ${error.message}`);
 }
 
 async function finishRun(db: AdminClient | null, id: number | null, step: StepSummary, log: (line: string) => void): Promise<void> {
@@ -402,6 +445,17 @@ async function upsertPrespecs(db: AdminClient, rows: PrespecWrite[]): Promise<nu
     n += part.length;
   }
   return n;
+}
+
+/** 공고번호 with at least one stored 차수 → whether any stored 차수 of it is SW. */
+async function readStoredNumbers(db: AdminClient, nos: string[]): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const part of chunks(nos, DB_CHUNK)) {
+    const { data, error } = await db.from("bids").select("id,bid_no,is_sw").in("bid_no", part);
+    if (error) throw new Error(`bids 조회 실패: ${error.message}`);
+    for (const row of data ?? []) out.set(row.bid_no, (out.get(row.bid_no) ?? false) || row.is_sw === true);
+  }
+  return out;
 }
 
 /** bid ids by bid_no, latest 차수 last (for prespec → notice links). */
@@ -466,8 +520,14 @@ function dedupe(list: NormalizedBid[]): NormalizedBid[] {
 
 /** No run has read this stored notice's 면허제한 yet (raw.licenseLimit is null). */
 const licenseUnread = (e: ExistingBid | undefined) => e !== undefined && e.license_rows === null;
-/** The stored notice has no API region item (참가가능지역 never read, no 참가제한지역 on the list). */
-const regionUnread = (e: ExistingBid | undefined) => e !== undefined && !parseRequirements(e.requirements).some((r) => r.id === "region" && r.source.kind === "api");
+/**
+ * No run has looked up this stored notice's 참가가능지역 yet: raw.region is null and it has
+ * no 참가가능지역정보 item (a region item taken from the list's 참가제한지역명 is only a fallback).
+ */
+const regionUnread = (e: ExistingBid | undefined) =>
+  e !== undefined &&
+  (e.region_rows ?? null) === null &&
+  !parseRequirements(e.requirements).some((r) => r.id === "region" && r.source.kind === "api" && r.source.label === REGION_LOOKUP_LABEL);
 
 export async function runCollect(options: CollectOptions = {}): Promise<CollectSummary> {
   const startedMs = Date.now();
@@ -539,7 +599,16 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
 
   const runIds: { [K in Track]: number | null } = { registered: null, changed: null };
   try {
-    for (const t of tracks) runIds[t] = await begin(steps[t], noticeWindow.from, noticeWindow.to);
+    try {
+      for (const t of tracks) runIds[t] = await begin(steps[t], noticeWindow.from, noticeWindow.to);
+    } catch (err) {
+      if (!(err instanceof RunInProgressError) || !db) throw err;
+      // Another run inserted its 'running' row since the check above: leave no row of our own.
+      for (const id of open.keys()) await discardRun(db, id, log);
+      open.clear();
+      log(`[collect] skipped: another collect run is in progress (its ${err.message} row is running)`);
+      return finish("skipped", [], { reason: RUN_IN_PROGRESS_REASON });
+    }
 
     // 1. 공고 목록, both tracks (required; bounded by the deadline only).
     const lists: { [K in Track]: ListFetch } = {
@@ -590,15 +659,43 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       );
     };
 
+    // Notices fetched but none readable (no 공고번호 / 공고명): a field name or the response shape is wrong.
+    const readable: { [K in Track]: number } = { registered: normalizeAll(lists.registered.items).length, changed: normalizeAll(lists.changed.items).length };
+    for (const t of tracks) {
+      if (steps[t].status !== "ok" || lists[t].items.length === 0 || readable[t] > 0) continue;
+      steps[t].status = "warning";
+      steps[t].warnings.push(UNREADABLE_NOTICES_WARNING);
+      log(`[collect] ${steps[t].name}: ${UNREADABLE_NOTICES_WARNING} (${lists[t].items.length} rows)`);
+    }
+
     // 2. Stored rows for every listed notice, and the first write: the lists as they are.
     const listed = normalizeAll(allItems);
     const existing = db ? await readExistingBids(db, listed.map((n) => n.row.id)) : new Map<string, ExistingBid>();
     const isStored = (id: string) => existing.has(id);
-    const keep = (n: NormalizedBid) => n.sw.isSw || isStored(n.row.id);
+    // 공고번호 of the notices not SW by their list item: a new 차수 (변경 / 취소) of a stored
+    // notice is kept even when this run cannot tell that it is SW (1468 not read).
+    const unclassifiedNos = [...new Set(listed.filter((n) => !n.sw.isSw).map((n) => n.row.bid_no))];
+    const storedNos = db && unclassifiedNos.length ? await readStoredNumbers(db, unclassifiedNos) : new Map<string, boolean>();
+    const keep = (n: NormalizedBid) => n.sw.isSw || isStored(n.row.id) || storedNos.has(n.row.bid_no);
+    /**
+     * A new 차수 of a stored SW notice stays SW while its 면허제한 is unknown, and as a 취소
+     * (it may list no 업종). Only what the notice itself lacks is inherited: a stored 차수
+     * whose own 면허제한 was read once (raw.licenseLimit not null) keeps its own is_sw
+     * while this run does not read it (merge.ts), instead of taking another 차수'.
+     */
+    const inheritSw = (n: NormalizedBid): NormalizedBid => {
+      if (n.row.is_sw || storedNos.get(n.row.bid_no) !== true) return n;
+      const cancelled = /취소/.test(n.row.notice_kind ?? "");
+      const ownLicenseRead = (existing.get(n.row.id)?.license_rows ?? null) !== null;
+      return cancelled || (!n.covered.license && !ownLicenseRead) ? { ...n, row: { ...n.row, is_sw: true } } : n;
+    };
+    const isNewOrd = (n: NormalizedBid) => !isStored(n.row.id) && storedNos.has(n.row.bid_no);
+
     if (db) {
-      // Nothing was looked up yet, so no API item counts as read: a list-derived region
-      // (참가제한지역명) must not look like a change against the stored 참가가능지역 item.
-      const first = listed.filter(keep).map((n) => ({ ...n, covered: { license: false, region: false } }));
+      // Nothing was looked up yet (covered is false for both types): stored API items and
+      // raw lookup rows are carried over, and a list-derived region (참가제한지역명) does not
+      // count as a change against a stored 참가가능지역 item (merge.ts).
+      const first = listed.filter(keep).map(inheritSw);
       try {
         if (first.length) await upsertBids(db, first.map((n) => mergeBid(existing.get(n.row.id) ?? null, n).row));
       } catch (err) {
@@ -619,8 +716,9 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     }
 
     // Per-notice fallbacks for what the ranges missed, most urgent first within each group:
-    //   new SW notices, then stored open notices never looked up, then (면허제한 only)
-    //   new notices whose title does not rule SW out, since 1468 alone makes them SW.
+    //   new SW notices, then stored open notices never looked up together with (면허제한
+    //   only) new 차수 of stored 공고번호, then (면허제한 only) new notices whose title does
+    //   not rule SW out, since 1468 alone makes them SW.
     const byUrgency = (a: NormalizedBid, b: NormalizedBid) => (a.row.close_at ?? "9").localeCompare(b.row.close_at ?? "9");
     const stillOpen = (n: NormalizedBid) => !n.row.close_at || Date.parse(n.row.close_at) > now.getTime();
     const urgent = (list: NormalizedBid[]) => [...list].sort(byUrgency);
@@ -628,8 +726,10 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       const ranged = normalizeAll(allItems);
       const newSw = ranged.filter((n) => n.sw.isSw && !isStored(n.row.id));
       const storedOpen = ranged.filter((n) => isStored(n.row.id) && stillOpen(n));
-      const maybeSw = ranged.filter((n) => !n.sw.isSw && !isStored(n.row.id) && n.sw.ambiguous && stillOpen(n));
-      const licenseKeys = uniqueIds(urgent(newSw), urgent(storedOpen.filter((n) => licenseUnread(existing.get(n.row.id)))), urgent(maybeSw));
+      // New 차수 of a stored 공고번호 that are not SW by their list item: 1468 decides is_sw.
+      const newOrdOpen = ranged.filter((n) => !n.sw.isSw && isNewOrd(n) && stillOpen(n));
+      const maybeSw = ranged.filter((n) => !n.sw.isSw && !isStored(n.row.id) && !isNewOrd(n) && n.sw.ambiguous && stillOpen(n));
+      const licenseKeys = uniqueIds(urgent(newSw), urgent([...storedOpen.filter((n) => licenseUnread(existing.get(n.row.id))), ...newOrdOpen]), urgent(maybeSw));
       await perNoticeLookup(client, OPS.bidLicenseLimit, licenseKeys, license, secret, overBudget);
       if (!overBudget()) {
         const afterLicense = normalizeAll(allItems); // some "maybe" notices are SW now
@@ -687,8 +787,17 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
         continue;
       }
       try {
-        const keptHere = normalizeAll(lists[t].items, extras).filter(keep);
+        const keptHere = normalizeAll(lists[t].items, extras).filter(keep).map(inheritSw);
         step.kept = keptHere.length;
+        // Registered notices read, none kept over weekday business hours: SW classification never matches.
+        if (t === "registered" && step.status === "ok" && step.kept === 0 && readable.registered > 0) {
+          const minutes = businessMinutesBetween(noticeWindow.from, noticeWindow.to);
+          if (minutes >= ZERO_NOTICE_MIN_BUSINESS_MINUTES) {
+            step.status = "warning";
+            step.warnings.push(NO_SW_NOTICE_WARNING);
+            log(`[collect] bids-registered: ${NO_SW_NOTICE_WARNING} (${readable.registered} notices read, ${Math.round(minutes / 60)} business hours in the window)`);
+          }
+        }
         allKept.push(...keptHere);
         const todo = keptHere.filter((n) => !written.has(n.row.id));
         // Read again: the first write, or an extraction that finished meanwhile, changed these rows.
@@ -732,7 +841,16 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
           step.warnings.push("시간 예산을 넘어 건너뜀");
           continue;
         }
-        const runId = await begin(step, noticeWindow.from, noticeWindow.to);
+        let runId: number | null;
+        try {
+          runId = await begin(step, noticeWindow.from, noticeWindow.to);
+        } catch (err) {
+          if (!(err instanceof RunInProgressError)) throw err;
+          step.status = "skipped";
+          step.warnings.push("다른 수집 작업이 같은 단계를 실행 중이라 건너뜀");
+          log(`[collect] ${step.name}: skipped, another collect run is in this step`);
+          continue;
+        }
         const fetched = await fetchWindows(client, PRESPEC_SERVICE, OPS.prespecListServc, windows[t]);
         step.fetched = fetched.items.length;
         step.truncated = fetched.truncated;

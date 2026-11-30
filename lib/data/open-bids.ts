@@ -7,7 +7,7 @@
 // twice and a cancelled one does not live on through its earlier 차수.
 
 import type { Bid, Requirement } from "../domain/types";
-import { CLOSED_GRACE_MS, LIST_LIMIT, type BidList, type WatchedBid } from "./source";
+import { LIST_LIMIT, type BidList, type WatchedBid } from "./source";
 
 /** 차수 order: numeric when both are numbers ("000" < "001" < "010"), else text. */
 export function compareOrd(a: string, b: string): number {
@@ -77,12 +77,16 @@ const closeTime = (b: Bid) => {
 
 /**
  * The DataSource.listBids() contract applied to candidate rows: the latest
- * 차수 per 공고번호, without cancelled notices, closing no earlier than
- * now − 1 day, closing soonest first (then by id), at most LIST_LIMIT, trimmed
- * with listBid. `truncated` when more rows qualified than the limit.
+ * 차수 per 공고번호, without cancelled notices, closing no earlier than `now`,
+ * closing soonest first (then by id), at most `limit`, trimmed with listBid.
+ * `truncated` when more rows qualified than the limit.
+ *
+ * The latest 차수 is chosen among every row given, so a caller can pass 차수
+ * that already closed (e.g. those within CLOSED_GRACE_MS) to keep an earlier
+ * 차수 from standing in for a newer one that closed; those rows are never listed.
  */
 export function openBids(bids: readonly Bid[], now: Date, limit = LIST_LIMIT): BidList {
-  const from = now.getTime() - CLOSED_GRACE_MS;
+  const from = now.getTime();
   const open = [...latestByNo(bids).values()]
     .filter((b) => !b.cancelled && Date.parse(b.closeAt) >= from)
     .sort((a, b) => closeTime(a) - closeTime(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

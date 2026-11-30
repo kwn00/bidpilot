@@ -11,7 +11,10 @@ import "server-only";
 // - Refusals, max_tokens stops, invalid JSON and API errors come back as
 //   { ok: false, error } for extraction_meta.error. `stopRun` tells the job
 //   to stop calling the API for the rest of this run (bad key, unknown
-//   model, rate limit, overload).
+//   model, billing, rate limit, overload, network down). `transient` marks an
+//   error a later try may not hit (timeouts, 429, 5xx, connection errors):
+//   the job records it with a backoff and does not spend one of the notice's
+//   attempts on it (lib/extract/job.ts).
 // Claude Haiku 5.5 has no server-side refusal fallback, so none is requested.
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -37,7 +40,7 @@ export interface ClaudeUsage {
 
 export type ClaudeExtraction =
   | { ok: true; value: unknown; model: string; usage: ClaudeUsage; stopReason: string }
-  | { ok: false; error: string; model: string; usage?: ClaudeUsage; stopReason?: string; stopRun?: boolean; fatal?: boolean };
+  | { ok: false; error: string; model: string; usage?: ClaudeUsage; stopReason?: string; stopRun?: boolean; fatal?: boolean; transient?: boolean };
 
 let shared: Anthropic | null = null;
 
@@ -62,22 +65,32 @@ function usageOf(u: Anthropic.Usage | undefined): ClaudeUsage {
 }
 
 /**
- * A short, secret-free description of an SDK error. `stopRun`: later calls in
- * this run would fail the same way (leave the remaining notices for the next
- * run). `fatal`: configuration is wrong (key, model), so the run is an error.
+ * A short, secret-free description of an SDK error.
+ * - `stopRun`: later calls in this run would fail the same way (leave the
+ *   remaining notices for the next run).
+ * - `fatal`: configuration is wrong (key, model, billing), so the run is an error.
+ * - `transient`: this notice may succeed on a later try (timeout, 429, 5xx,
+ *   connection). A timeout or a plain 5xx does not stop the run by itself: one
+ *   slow notice must not halt every run (the job stops after a few in a row).
  */
-export function describeApiError(err: unknown): { error: string; stopRun: boolean; fatal?: boolean } {
+export function describeApiError(err: unknown): { error: string; stopRun: boolean; fatal?: boolean; transient?: boolean } {
   if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
     return { error: `Claude API 인증 실패(HTTP ${err.status}). ANTHROPIC_API_KEY 확인`, stopRun: true, fatal: true };
   }
   if (err instanceof Anthropic.NotFoundError) return { error: "Claude API: 모델을 찾지 못함(BIDPILOT_EXTRACT_MODEL 확인)", stopRun: true, fatal: true };
+  if (err instanceof Anthropic.PaymentRequiredError) return { error: "Claude API 결제 필요(HTTP 402). 결제 상태 확인", stopRun: true, fatal: true };
   if (err instanceof Anthropic.APIUserAbortError) return { error: "작업 시간 한도로 중단", stopRun: true };
-  if (err instanceof Anthropic.RateLimitError) return { error: "Claude API 요청 한도 초과(HTTP 429)", stopRun: true };
+  if (err instanceof Anthropic.RateLimitError) return { error: "Claude API 요청 한도 초과(HTTP 429)", stopRun: true, transient: true };
   if (err instanceof Anthropic.BadRequestError) return { error: `Claude API 요청 오류(HTTP 400): ${err.message.slice(0, 200)}`, stopRun: false };
-  if (err instanceof Anthropic.APIConnectionError) return { error: "Claude API 연결 실패", stopRun: true };
+  if (err instanceof Anthropic.APIConnectionTimeoutError) return { error: "Claude API 응답 시간 초과", stopRun: false, transient: true };
+  if (err instanceof Anthropic.APIConnectionError) return { error: "Claude API 연결 실패", stopRun: true, transient: true };
   if (err instanceof Anthropic.APIError) {
     const status = err.status ?? 0;
-    return { error: `Claude API 오류(HTTP ${status || "?"})`, stopRun: status >= 500 || status === 0 };
+    if (status === 0 || status === 408 || status >= 500) {
+      // 503 / 529: the service is unavailable or overloaded for everyone.
+      return { error: `Claude API 오류(HTTP ${status || "?"})`, stopRun: status === 0 || status === 503 || status === 529, transient: true };
+    }
+    return { error: `Claude API 오류(HTTP ${status})`, stopRun: false };
   }
   return { error: `Claude 호출 실패: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, stopRun: false };
 }

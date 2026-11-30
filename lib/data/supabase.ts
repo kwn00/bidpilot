@@ -70,6 +70,16 @@ const toOrd = (row: OrdRow): LatestOrd => ({
 
 /** The pre-0004 list query fetches extra rows: superseded 차수 and cancelled notices are dropped after. */
 const LEGACY_LIST_FETCH = LIST_LIMIT * 2;
+/**
+ * Rows asked for per request on the pre-0004 path. Supabase's API "Max rows"
+ * (1,000 by default) caps every response whatever range is asked for, so the
+ * rows are read in pages, each starting where the rows received so far end.
+ */
+const LEGACY_PAGE = 1000;
+/** Open rows the pre-0004 probe checks before it falls back to reading the list. */
+const LEGACY_PROBE = 20;
+/** PostgREST filter: not a 취소공고 (as bids_current's `cancelled`, toOrd and the mappers read notice_kind). */
+const NOT_CANCELLED = "notice_kind.is.null,notice_kind.not.like.*취소*";
 const PRESPEC_LIMIT = 300;
 /** Ids per `.in()` filter, so the request URL stays short. */
 const IN_CHUNK = 100;
@@ -104,6 +114,15 @@ async function loadUser(supabase: ServerClient): Promise<User | null> {
 let missingLastCollectedLogged = false;
 let missingCurrentViewLogged = false;
 
+function logMissingCurrentView(error: { code?: string; message: string }): void {
+  if (missingCurrentViewLogged) return;
+  missingCurrentViewLogged = true;
+  console.warn(
+    "[supabase] bids_current view missing (apply supabase/migrations/0004_feed_jobs_limits.sql); using the older list query:",
+    error.code ?? error.message,
+  );
+}
+
 /** A DataSource over Supabase, or null when Supabase is not configured. */
 export async function createSupabaseSource(): Promise<DataSource | null> {
   const supabase = await createClient();
@@ -115,19 +134,70 @@ export async function createSupabaseSource(): Promise<DataSource | null> {
   const currentUser = () => (userPromise ??= loadUser(supabase));
   let watchlistPromise: Promise<string[]> | null = null;
 
-  /** Before 0004_feed_jobs_limits.sql: newest-closing rows from `bids`, deduplicated here. */
+  /**
+   * Before 0004_feed_jobs_limits.sql: the soonest-closing rows from `bids`,
+   * deduplicated here. 차수 that closed within CLOSED_GRACE_MS are read too, so
+   * a newer 차수 that already closed still hides an earlier open one (as
+   * bids_current does); openBids() lists none of them.
+   */
   const legacyListBids = async (now: Date) => {
+    const rows: Pick<BidRow, ListColumns>[] = [];
+    let total: number | null = null;
+    while (rows.length < LEGACY_LIST_FETCH) {
+      const from = rows.length;
+      const to = Math.min(from + LEGACY_PAGE, LEGACY_LIST_FETCH) - 1;
+      const { data, error, count } = await supabase
+        .from("bids")
+        .select(LIST_COLUMNS, { count: from === 0 ? "exact" : undefined })
+        .eq("is_sw", true)
+        .gte("close_at", new Date(now.getTime() - CLOSED_GRACE_MS).toISOString())
+        .order("close_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (error) fail("bids", error);
+      if (from === 0) total = count ?? null;
+      rows.push(...data);
+      if (data.length === 0) break;
+      // With a count, read until every matching row is in; without one, a
+      // page shorter than asked for (which Max rows can also cause) ends it.
+      if (total !== null ? rows.length >= total : data.length < to - from + 1) break;
+    }
+    const list = openBids(rows.map(toListBid), now);
+    const cut = total !== null ? total > rows.length : rows.length >= LEGACY_LIST_FETCH;
+    return { bids: list.bids, truncated: list.truncated || cut };
+  };
+
+  /**
+   * hasOpenBids() before 0004: whether legacyListBids() would list a notice.
+   * An open row that is not a 취소공고 is listed when it is the latest 차수
+   * of its 공고번호 among the rows that query reads (SW, closing no earlier
+   * than CLOSED_GRACE_MS ago), so an earlier 차수 of a cancelled notice, or
+   * one a newer 차수 that already closed replaced, does not count. The
+   * LEGACY_PROBE soonest-closing open rows are checked; only when every one
+   * of them is replaced is the list itself read.
+   */
+  const legacyHasOpenBids = async (now: Date) => {
     const { data, error } = await supabase
       .from("bids")
-      .select(LIST_COLUMNS)
+      .select(ORD_COLUMNS)
       .eq("is_sw", true)
-      .gte("close_at", new Date(now.getTime() - CLOSED_GRACE_MS).toISOString())
+      .gte("close_at", now.toISOString())
+      .or(NOT_CANCELLED)
       .order("close_at", { ascending: true })
       .order("id", { ascending: true })
-      .limit(LEGACY_LIST_FETCH);
+      .limit(LEGACY_PROBE);
     if (error) fail("bids", error);
-    const list = openBids(data.map(toListBid), now);
-    return { bids: list.bids, truncated: list.truncated || data.length >= LEGACY_LIST_FETCH };
+    if (data.length === 0) return false;
+    const since = new Date(now.getTime() - CLOSED_GRACE_MS).toISOString();
+    const ords = await inChunks([...new Set(data.map((r) => r.bid_no))], async (chunk) => {
+      const res = await supabase.from("bids").select(ORD_COLUMNS).eq("is_sw", true).gte("close_at", since).in("bid_no", chunk);
+      if (res.error) fail("bid 차수", res.error);
+      return res.data.map(toOrd);
+    });
+    const latest = latestByNo(ords);
+    if (data.some((r) => latest.get(r.bid_no)?.id === r.id)) return true;
+    if (data.length < LEGACY_PROBE) return false;
+    return (await legacyListBids(now)).bids.length > 0;
   };
 
   return {
@@ -135,33 +205,46 @@ export async function createSupabaseSource(): Promise<DataSource | null> {
 
     async listBids() {
       const now = new Date();
-      // bids_current (0004) holds the latest 차수 of every open 공고번호, cancelled
-      // or not, so filtering here cannot let an earlier 차수 stand in for it.
+      // bids_current (0004) holds the latest 차수 of every 공고번호 with a 차수
+      // closing in the last day, cancelled or not, so filtering here cannot let
+      // an earlier 차수 stand in for it. Only notices still open are listed.
       // Feeds show SW notices only: the collector keeps updating a stored row
       // that a later 면허 read shows is not SW, and sets is_sw = false on it.
       // (getBid and getWatchedBids do not filter, so a saved or linked notice still opens.)
-      // One row past the limit tells whether the list was cut.
-      const { data, error } = await supabase
+      // The exact count (sent in Content-Range, which Max rows does not cap)
+      // tells whether the list was cut, by LIST_LIMIT or by Max rows.
+      const { data, error, count } = await supabase
         .from("bids_current")
-        .select(LIST_COLUMNS)
+        .select(LIST_COLUMNS, { count: "exact" })
         .eq("is_sw", true)
-        .gte("close_at", new Date(now.getTime() - CLOSED_GRACE_MS).toISOString())
+        .gte("close_at", now.toISOString())
         .eq("cancelled", false)
         .order("close_at", { ascending: true })
         .order("id", { ascending: true })
-        .limit(LIST_LIMIT + 1);
+        .range(0, LIST_LIMIT - 1);
       if (error) {
         if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
-        if (!missingCurrentViewLogged) {
-          missingCurrentViewLogged = true;
-          console.warn(
-            "[supabase] bids_current view missing (apply supabase/migrations/0004_feed_jobs_limits.sql); using the older list query:",
-            error.code ?? error.message,
-          );
-        }
+        logMissingCurrentView(error);
         return legacyListBids(now);
       }
-      return openBids(data.map(toListBid), now);
+      const list = openBids(data.map(toListBid), now);
+      return { bids: list.bids, truncated: list.truncated || (count ?? 0) > data.length };
+    },
+
+    async hasOpenBids() {
+      // The same filters as listBids(), one id at most.
+      const now = new Date();
+      const { data, error } = await supabase
+        .from("bids_current")
+        .select("id")
+        .eq("is_sw", true)
+        .gte("close_at", now.toISOString())
+        .eq("cancelled", false)
+        .limit(1);
+      if (!error) return data.length > 0;
+      if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
+      logMissingCurrentView(error);
+      return legacyHasOpenBids(now);
     },
 
     async getBid(id) {

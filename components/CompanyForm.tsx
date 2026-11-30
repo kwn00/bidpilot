@@ -95,11 +95,15 @@ const STORE_NOTE: { [K in StoreMode]: { icon: ReactNode; text: string } } = {
 
 export function CompanyForm({
   bids,
+  bidsFailed = false,
   now,
   knownLicenses,
   knownDpProducts,
 }: {
   bids: Bid[];
+  /** The notices could not be read: the preview says so instead of judging none. */
+  bidsFailed?: boolean;
+  /** The server's clock (ISO), so the server HTML and hydration judge the same day. */
   now: string;
   knownLicenses: LicenseHolding[];
   knownDpProducts: string[];
@@ -128,11 +132,14 @@ export function CompanyForm({
   }, [ws.profile]);
   useEffect(() => () => window.clearTimeout(lookupTimer.current), []);
 
+  // Judge with the server's clock, not this machine's: expiry and record-year
+  // checks turn at KST midnight, and the server HTML must match hydration.
   const nowMs = Date.parse(now);
+  const at = useMemo(() => new Date(nowMs), [nowMs]);
   const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(ws.profile);
-  const before = useMemo(() => verdictCounts(matchAll(open, ws.profile)), [open, ws.profile]);
-  const after = useMemo(() => verdictCounts(matchAll(open, draft)), [open, draft]);
+  const before = useMemo(() => verdictCounts(matchAll(open, ws.profile, at)), [open, ws.profile, at]);
+  const after = useMemo(() => verdictCounts(matchAll(open, draft, at)), [open, draft, at]);
   const judged = after.go + after.check + after.no;
   const set = <K extends keyof Profile>(k: K, v: Profile[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
@@ -571,31 +578,41 @@ export function CompanyForm({
           </div>
         </form>
 
-        <aside className="preview" aria-label="변경 결과 미리보기">
-          <p className="eyebrow">이 조건이면</p>
-          <p className="preview__title">
-            공고 {judged}건 판정
-            {open.length - judged > 0 && <span className="preview__hidden"> · 숨김 {open.length - judged}건</span>}
-          </p>
-          <p className="sr-only" aria-live="polite" aria-atomic="true">
-            {`미리보기: 참여가능 ${after.go}건, 확인필요 ${after.check}건, 참여불가 ${after.no}건`}
-          </p>
-          <dl className="preview__stats">
-            {(["go", "check", "no"] as const).map((v) => {
-              const d = after[v] - before[v];
-              return (
-                <div key={v} className={`stat stat--${v}`}>
-                  <dt>{VERDICT_LABEL[v]}</dt>
-                  <dd>
-                    <span className="num">{after[v]}</span>
-                    {d !== 0 && <span className={`delta ${d > 0 ? "is-up" : "is-down"}`}>{d > 0 ? `+${d}` : d}</span>}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-          <p className="preview__fine">저장 전 미리보기입니다. 제외 키워드로 숨긴 공고는 세지 않습니다.</p>
-        </aside>
+        {bidsFailed ? (
+          <aside className="preview" aria-label="변경 결과 미리보기">
+            <p className="eyebrow">이 조건이면</p>
+            <p className="preview__title">미리보기를 계산하지 못했어요</p>
+            <p className="preview__fine">
+              공고 데이터에 잠시 연결하지 못했어요. 프로필은 그대로 저장할 수 있고, 잠시 뒤 이 화면을 새로 고치면 다시 계산합니다.
+            </p>
+          </aside>
+        ) : (
+          <aside className="preview" aria-label="변경 결과 미리보기">
+            <p className="eyebrow">이 조건이면</p>
+            <p className="preview__title">
+              공고 {judged}건 판정
+              {open.length - judged > 0 && <span className="preview__hidden"> · 숨김 {open.length - judged}건</span>}
+            </p>
+            <p className="sr-only" aria-live="polite" aria-atomic="true">
+              {`미리보기: 참여가능 ${after.go}건, 확인필요 ${after.check}건, 참여불가 ${after.no}건`}
+            </p>
+            <dl className="preview__stats">
+              {(["go", "check", "no"] as const).map((v) => {
+                const d = after[v] - before[v];
+                return (
+                  <div key={v} className={`stat stat--${v}`}>
+                    <dt>{VERDICT_LABEL[v]}</dt>
+                    <dd>
+                      <span className="num">{after[v]}</span>
+                      {d !== 0 && <span className={`delta ${d > 0 ? "is-up" : "is-down"}`}>{d > 0 ? `+${d}` : d}</span>}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            <p className="preview__fine">저장 전 미리보기입니다. 제외 키워드로 숨긴 공고는 세지 않습니다.</p>
+          </aside>
+        )}
       </div>
     </div>
   );

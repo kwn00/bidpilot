@@ -31,7 +31,7 @@ function deps(over: Partial<AiDeps> & { stream?: ReturnType<typeof fakeStream> }
   const streamFn = vi.fn(() => stream);
   const d: AiDeps = {
     configured: () => true,
-    userId: async () => "user-1",
+    user: async () => ({ id: "user-1", createdAt: "2025-01-01T00:00:00Z" }),
     loadBid: async (id) => (id === bid.id ? bid : null),
     consume: async () => ({ ok: true, used: 1, limit: 20 }),
     client: () => ({ beta: { messages: { stream: streamFn } } }) as unknown as ReturnType<AiDeps["client"]>,
@@ -72,10 +72,10 @@ describe("aiHandler", () => {
 
   it("answers 503 without an API key and 401 without a signed-in user", async () => {
     expect((await aiHandler("draft", deps({ configured: () => false }).d)(post({ bidId: bid.id, profile }))).status).toBe(503);
-    const anon = await aiHandler("draft", deps({ userId: async () => null }).d)(post({ bidId: bid.id, profile }));
+    const anon = await aiHandler("draft", deps({ user: async () => null }).d)(post({ bidId: bid.id, profile }));
     expect(anon.status).toBe(401);
     expect(await errorOf(anon)).toBe(COPY.login);
-    const broken = await aiHandler("draft", deps({ userId: async () => Promise.reject(new Error("auth down")) }).d)(post({ bidId: bid.id, profile }));
+    const broken = await aiHandler("draft", deps({ user: async () => Promise.reject(new Error("auth down")) }).d)(post({ bidId: bid.id, profile }));
     expect(broken.status).toBe(401);
   });
 
@@ -107,6 +107,18 @@ describe("aiHandler", () => {
     expect(await errorOf(limited)).toContain("20회");
     const down = await aiHandler("draft", deps({ consume: async () => ({ ok: false, reason: "unavailable", limit: 20 }) }).d)(post({ bidId: bid.id, profile }));
     expect(down.status).toBe(503);
+  });
+
+  it("counts the call for the signed-in user with their account age, and names the new-account limit", async () => {
+    const consume = vi.fn<AiDeps["consume"]>(async () => ({ ok: true, used: 1, limit: 5 }));
+    const fresh = { id: "user-2", createdAt: "2026-11-29T00:00:00Z" };
+    expect((await aiHandler("draft", deps({ consume, user: async () => fresh }).d)(post({ bidId: bid.id, profile }))).status).toBe(200);
+    expect(consume).toHaveBeenCalledWith(fresh, NOW);
+    const limited = await aiHandler("memo", deps({ consume: async () => ({ ok: false, reason: "limit", limit: 5, newAccount: true }) }).d)(post({ bidId: bid.id, profile }));
+    expect(limited.status).toBe(429);
+    expect(await errorOf(limited)).toBe(COPY.newAccountLimit(5));
+    expect(COPY.newAccountLimit(5)).toContain("7일");
+    expect(COPY.newAccountLimit(5)).toContain("5회");
   });
 
   it("says so plainly when the service-wide daily cap is reached", async () => {
@@ -160,7 +172,7 @@ describe("aiHandler", () => {
   it("does not count a call for a request that fails validation", async () => {
     const consume = vi.fn(async () => ({ ok: true as const, used: 1, limit: 20 }));
     await aiHandler("draft", deps({ consume }).d)(post({ bidId: "nope", profile }));
-    await aiHandler("draft", deps({ consume, userId: async () => null }).d)(post({ bidId: bid.id, profile }));
+    await aiHandler("draft", deps({ consume, user: async () => null }).d)(post({ bidId: bid.id, profile }));
     expect(consume).not.toHaveBeenCalled();
   });
 

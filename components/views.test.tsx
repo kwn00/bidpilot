@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import type { Bid, MatchResult } from "@/lib/domain/types";
 import { matchBid } from "@/lib/domain/match";
 import { demoProfile, getDemoData } from "@/lib/demo";
 import { AppInfoProvider, ToastProvider, type AppInfo } from "./app-context";
-import { WorkspaceProvider, normalizeProfile, normalizeWatchlist } from "./workspace";
+import { WorkspaceProvider, normalizeProfile } from "./workspace";
+import { normalizeWatchlist } from "./watch-store";
 import { BidDetail } from "./BidDetail";
 import { TodayView } from "./TodayView";
+import { CompanyForm } from "./CompanyForm";
+import { LoadFailed } from "./LoadFailed";
 import { WatchlistView } from "./WatchlistView";
 import { PrespecItem } from "./PrespecItem";
 import { DDay } from "./primitives";
@@ -67,7 +70,7 @@ function wrap(node: ReactNode, mode: AppInfo["mode"] = "live", user: { signedIn?
   return (
     <AppInfoProvider value={{ mode, collectedAt: iso(-0.1), authAvailable: true, aiConfigured: false, email: signedIn ? "a@example.com" : null }}>
       <ToastProvider>
-        <WorkspaceProvider init={{ profile, customized: false, watchlist: user.watchlist ?? [] }} demoProfile={profile} signedIn={signedIn} mode={mode}>
+        <WorkspaceProvider init={{ profile, customized: false, watchlist: user.watchlist ?? [] }} demoProfile={profile} signedIn={signedIn} mode={mode} liveAvailable>
           {node}
         </WorkspaceProvider>
       </ToastProvider>
@@ -179,6 +182,22 @@ describe("WatchlistView", () => {
     expect(html).not.toContain("아직 담아 둔 공고가 없어요");
   });
 
+  it("labels each card by origin while the pages show demo notices, since live ones can be listed too", () => {
+    const live = listBid(liveBid());
+    const demo = listBid(getDemoData(NOW).bids.find((b) => b.id === "b01")!);
+    const initial: WatchedBid[] = [
+      { id: live.id, state: "open", bid: live },
+      { id: demo.id, state: "open", bid: demo },
+    ];
+    const watchlist = initial.map((w) => w.id);
+    const html = renderToString(wrap(<WatchlistView initial={initial} listFailed={false} now={now} />, "demo", { signedIn: true, watchlist }));
+    expect(html.match(/class="demo-badge"/g)?.length).toBe(1);
+    expect(html.match(/class="live-badge"/g)?.length).toBe(1);
+    // In live mode every card is live: no per-card label.
+    const liveOnly = renderToString(wrap(<WatchlistView initial={initial.slice(0, 1)} listFailed={false} now={now} />, "live", { signedIn: true, watchlist: [live.id] }));
+    expect(liveOnly).not.toMatch(/demo-badge|live-badge/);
+  });
+
   it("keeps closed, cancelled and superseded notices with their state", () => {
     const open = listBid(liveBid());
     const closed = listBid(liveBid({ id: "R26BK00000002-000", no: "R26BK00000002", title: "마감된 공고", closeAt: iso(-3) }));
@@ -200,6 +219,81 @@ describe("WatchlistView", () => {
     for (const text of ["마감", "취소", "새 차수로 대체됨", "찾을 수 없음", "마감된 공고", "취소된 공고"]) expect(html).toContain(text);
     expect(html).toContain('href="/bids/R26BK00000004-001"');
     expect(html.match(/aria-label="관심 공고: /g)?.length).toBe(5);
+  });
+});
+
+describe("verdicts from the server render", () => {
+  // The server's clock is well past a certificate's expiry; this machine's
+  // clock is set before it. Verdicts must follow the server, as hydration will.
+  const SERVER_NOW = new Date("2027-06-01T01:00:00Z");
+  const dpBid = (closeAt: string) =>
+    listBid(
+      liveBid({
+        closeAt,
+        requirementsStatus: "extracted",
+        requirements: [
+          {
+            id: "dp",
+            title: "직접생산확인",
+            rule: { type: "directProduction", product: "정보시스템유지관리서비스" },
+            source: { kind: "attachment", label: "입찰공고문 제3조", quote: "" },
+          },
+        ],
+      }),
+    );
+  const certProfile = { ...profile, directProduction: [{ product: "정보시스템유지관리서비스", validUntil: "2027-03-01" }] };
+  const withProfile = (node: ReactNode) => (
+    <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+      <ToastProvider>
+        <WorkspaceProvider init={{ profile: certProfile, customized: true, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
+          {node}
+        </WorkspaceProvider>
+      </ToastProvider>
+    </AppInfoProvider>
+  );
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("judges the feed with the server's clock, not the machine's", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-01T01:00:00Z") });
+    const bid = dpBid(new Date(SERVER_NOW.getTime() + 5 * DAY).toISOString());
+    const html = renderToString(withProfile(<TodayView bids={[bid]} prespecs={[]} now={SERVER_NOW.toISOString()} />));
+    // Expired at the server's date: 참여불가, not the 확인필요 the machine's date would give.
+    expect(html).toContain("참여불가 <!-- -->1<!-- -->건");
+    expect(html).not.toContain("group__heading--check");
+  });
+
+  it("judges the profile preview with the server's clock, and says when the notices could not be read", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-01T01:00:00Z") });
+    const bid = dpBid(new Date(SERVER_NOW.getTime() + 5 * DAY).toISOString());
+    const form = (failed: boolean) =>
+      renderToString(
+        withProfile(
+          <CompanyForm bids={failed ? [] : [bid]} bidsFailed={failed} now={SERVER_NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />,
+        ),
+      );
+    const html = form(false);
+    expect(html).toMatch(/참여불가<\/dt><dd><span class="num">1<\/span>/);
+    expect(html).toMatch(/확인필요<\/dt><dd><span class="num">0<\/span>/);
+    // The draft is the saved profile, so 저장 전 and 저장 후 are judged alike: no change badge.
+    expect(html).not.toContain('class="delta');
+    const failed = form(true);
+    expect(failed).toContain("미리보기를 계산하지 못했어요");
+    expect(failed).not.toContain("공고 <!-- -->0<!-- -->건 판정");
+  });
+});
+
+describe("LoadFailed", () => {
+  it("offers a plain reload link and says nothing was lost", () => {
+    const html = renderToString(
+      <LoadFailed eyebrow="오늘 공고" title="공고를 불러오지 못했어요" lede="수집한 공고가 없어진 것은 아니니 잠시 뒤 다시 시도해 주세요." retryHref="/" />,
+    );
+    expect(html).toContain('<a href="/" class="btn btn--accent">');
+    expect(html).toContain("다시 시도");
+    expect(html).toContain("없어진 것은 아니니");
+    expect(html).not.toContain("btn--ghost");
   });
 });
 

@@ -3,18 +3,25 @@
 //
 // - New notice → insert as collected (status api_only, so extraction runs).
 // - The notice "changed" when its 차수 (bid_ord) or changed_at moved, or when
-//   this run read an API requirement type (면허제한 / 참가가능지역) whose rules
-//   differ from the stored API items of that type.
+//   this run looked up an API requirement type (면허제한 / 참가가능지역) for it
+//   and the rules differ from the stored API items of that type.
 // - Unchanged notice whose extraction already ended (`extracted`; `unsupported`,
 //   which would fail the same way again; `failed`, which the extraction job
-//   retries itself up to 3 times, lib/extract/job.ts) → keep its requirements,
+//   retries itself after a backoff, up to 3 attempts, lib/extract/job.ts; its
+//   extraction_meta keeps the counts and next_retry_at) → keep its requirements,
 //   summary, scope, keywords, extraction_meta and status; refresh everything
 //   else. A `failed` or `unsupported` notice that gained attachments it did not
 //   have is not preserved: the new files may be readable.
 // - Otherwise (changed, or still pending / api_only) → write the API
 //   requirements and set status api_only, so extraction runs (again).
-//   When this run could not read an API requirement type (lookup failed), the
-//   existing API item of that type is carried over instead of being dropped.
+//   When this run did not look up an API requirement type for the notice (the
+//   lookup failed, was capped or skipped), the existing API item of that type is
+//   carried over instead of being dropped. For the region, a stored
+//   참가가능지역정보 item also wins over this run's fallback from the list's
+//   참가제한지역명; a stored list-derived item never wins over the current list.
+// - raw.licenseLimit / raw.region (what the lookups returned) are kept from the
+//   stored row while this run did not look the notice up, so a notice looked up
+//   once is not taken for "never looked up" on the next run (collect.ts).
 // - updated_at moves only when the notice changed or gained attachments. The
 //   extraction job writes only if updated_at is still what it read, so a
 //   collector pass that found nothing new never voids a paid extraction.
@@ -27,7 +34,7 @@
 import type { Requirement, RequirementRule, RequirementsStatus } from "../domain/types";
 import type { BidRow, Json } from "../db/types";
 import { parseAttachments, parseRequirements, toJson } from "../db/mappers";
-import { sameInstant, type BidWrite, type NormalizedBid } from "./normalize";
+import { REGION_LOOKUP_LABEL, sameInstant, type BidWrite, type NormalizedBid } from "./normalize";
 
 export type ExistingBid = Pick<
   BidRow,
@@ -51,11 +58,13 @@ export type ExistingBid = Pick<
 > & {
   /** raw.licenseLimit: the stored 면허제한 rows, null when no run has read them yet. */
   license_rows?: Json | null;
+  /** raw.region: the stored 참가가능지역 rows, null when no run has looked them up yet. */
+  region_rows?: Json | null;
 };
 
-/** The select list for ExistingBid (license_rows is a JSON path, so `raw` itself is never read). */
+/** The select list for ExistingBid (license_rows / region_rows are JSON paths, so `raw` itself is never read). */
 export const EXISTING_BID_COLUMNS =
-  "id,bid_ord,changed_at,requirements_status,requirements,summary,scope,keywords,extraction_meta,base_price,tech_ratio,price_ratio,question_at,competition,attachments,updated_at,is_sw,license_rows:raw->licenseLimit";
+  "id,bid_ord,changed_at,requirements_status,requirements,summary,scope,keywords,extraction_meta,base_price,tech_ratio,price_ratio,question_at,competition,attachments,updated_at,is_sw,license_rows:raw->licenseLimit,region_rows:raw->region";
 
 /** Statuses whose extraction result is kept while the notice is unchanged. */
 export const PRESERVED_STATUSES: ReadonlySet<RequirementsStatus> = new Set<RequirementsStatus>(["extracted", "unsupported", "failed"]);
@@ -67,12 +76,44 @@ const MAX_KEYWORDS = 12;
 /** Requirement ids per API rule type, as written by normalize.ts. */
 const API_IDS = { license: ["license", "license-combo"], region: ["region"] } as const;
 
-function carriedApiRequirements(existing: ExistingBid, covered: NormalizedBid["covered"]): Requirement[] {
-  const wanted: string[] = [];
-  if (!covered.license) wanted.push(...API_IDS.license);
-  if (!covered.region) wanted.push(...API_IDS.region);
-  if (wanted.length === 0) return [];
-  return parseRequirements(existing.requirements).filter((r) => r.source.kind === "api" && wanted.includes(r.id));
+/**
+ * The API requirements to write on a refresh: this run's, with the stored API
+ * items of each type it did not look up carried over.
+ * - 면허제한 not looked up: the stored license items (this run has none).
+ * - 지역 not looked up: a stored 참가가능지역정보 item replaces this run's fallback
+ *   from 참가제한지역명; a stored list-derived item is kept only when the list
+ *   has none now.
+ */
+function apiRequirementsForRefresh(existing: ExistingBid, incoming: NormalizedBid): Requirement[] {
+  const stored = parseRequirements(existing.requirements).filter((r) => r.source.kind === "api");
+  const out = [...incoming.requirements];
+  const carry = (r: Requirement) => {
+    const i = out.findIndex((x) => x.id === r.id);
+    if (i === -1) out.push(r);
+  };
+  if (!incoming.covered.license) for (const r of stored.filter((x) => (API_IDS.license as readonly string[]).includes(x.id))) carry(r);
+  if (!incoming.covered.region) {
+    const lookedUp = stored.find((x) => x.id === "region" && x.source.label === REGION_LOOKUP_LABEL);
+    if (lookedUp) {
+      const i = out.findIndex((x) => x.id === "region");
+      if (i === -1) out.push(lookedUp);
+      else out[i] = lookedUp;
+    } else {
+      for (const r of stored.filter((x) => x.id === "region")) carry(r);
+    }
+  }
+  return out;
+}
+
+/** raw from this run, with the stored lookup rows of the types this run did not look up. */
+function mergedRaw(existing: ExistingBid, incoming: NormalizedBid): Json {
+  const raw = incoming.row.raw;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  return {
+    ...raw,
+    ...(incoming.covered.license ? {} : { licenseLimit: existing.license_rows ?? null }),
+    ...(incoming.covered.region ? {} : { region: existing.region_rows ?? null }),
+  };
 }
 
 /** A rule in a form that ignores list order and wording (manual items compare by id only). */
@@ -89,7 +130,7 @@ function ruleKey(rule: RequirementRule): string {
   }
 }
 
-/** True when this run read an API requirement type and its rules differ from the stored ones. */
+/** True when this run looked up an API requirement type and its rules differ from the stored ones. */
 export function apiRequirementsChanged(existing: Pick<ExistingBid, "requirements">, incoming: NormalizedBid): boolean {
   const ids: string[] = [...(incoming.covered.license ? API_IDS.license : []), ...(incoming.covered.region ? API_IDS.region : [])];
   if (ids.length === 0) return false;
@@ -127,6 +168,7 @@ export function mergeBid(existing: ExistingBid | null, incoming: NormalizedBid):
     // The 1468 signal is unknown while 면허제한 was not read; do not demote a stored SW notice.
     is_sw: incoming.row.is_sw || (!incoming.covered.license && existing.is_sw === true),
     updated_at: touched ? incoming.row.updated_at : (existing.updated_at ?? incoming.row.updated_at),
+    raw: mergedRaw(existing, incoming),
   };
 
   const status = existing.requirements_status;
@@ -147,8 +189,7 @@ export function mergeBid(existing: ExistingBid | null, incoming: NormalizedBid):
     };
   }
 
-  const carried = sameOrd ? carriedApiRequirements(existing, incoming.covered) : [];
-  const requirements = [...incoming.requirements, ...carried.filter((c) => !incoming.requirements.some((r) => r.id === c.id))];
+  const requirements = sameOrd ? apiRequirementsForRefresh(existing, incoming) : incoming.requirements;
   const keywords = [...incoming.row.keywords];
   for (const k of existing.keywords ?? []) if (!keywords.includes(k)) keywords.push(k);
 
