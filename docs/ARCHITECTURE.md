@@ -1,9 +1,9 @@
 # 아키텍처와 실데이터 연결 계획
 
-## 지금 (프로토타입, claude.ai 아티팩트)
+## 프로토타입 (claude.ai 아티팩트, `prototype/`)
 
 - Vite + React + TypeScript 단일 페이지. 빌드 결과를 HTML 한 파일로 인라인해 아티팩트로 게시합니다.
-- 데이터: `src/data/demo.ts`의 가상 공고. 날짜는 보는 날 기준 영업일 오프셋이라 늘 최신처럼 보입니다.
+- 데이터: `prototype/src/data/demo.ts`의 가상 공고(Next.js 앱에서는 `lib/demo/`). 날짜는 보는 날 기준 영업일 오프셋이라 늘 최신처럼 보입니다.
 - 아티팩트 런타임 기능(있을 때만 켜짐, 없으면 기본 동작):
   - `sample`: 제안서 초안과 품의서 검토 의견을 Claude로 다듬기(보는 사람의 Claude 사용량을 씀, 첫 사용 시 동의)
   - `db` + `user`: 회사 프로필과 관심 공고를 보는 사람 전용 경로(`data/users/<id>/workspace`)에 저장
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 수집 작업 | Vercel Schedules(Asia/Seoul) + Queues | 하루 3~4회, 등록일시·변경일시 두 트랙, `resultCode` 검증, 0건이면 알림 |
 | 저장소 | Postgres(Supabase 또는 Neon) | `(공고번호, 차수)` 키로 upsert, 고객 데이터는 행 수준 보안 |
-| 자격요건 추출 | 공고 단위 1회 LLM 구조화 추출(Haiku급) | 결과에 원문 인용과 출처(데이터/첨부) 저장, 판정은 이 엔진(`src/engine/match.ts`) 그대로 |
+| 자격요건 추출 | 공고 단위 1회 LLM 구조화 추출(Haiku급) | 결과에 원문 인용과 출처(데이터/첨부) 저장, 판정은 이 엔진(`lib/domain/match.ts`) 그대로 |
 | 웹 | 지금 코드를 Next.js로 옮기거나 Vite 정적 + API | 엔진·컴포넌트는 그대로 재사용 |
 
 이 엔진은 데이터 출처와 무관하게 `Bid.requirements` 구조만 보고 판정하므로, 수집 파이프라인이 같은 구조를 채우면 화면 코드는 바뀌지 않습니다.

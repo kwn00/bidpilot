@@ -1,0 +1,313 @@
+import type {
+  Bid,
+  CheckResult,
+  CheckStatus,
+  CompanySize,
+  ContractMethod,
+  MatchResult,
+  Profile,
+  Requirement,
+  RequirementsStatus,
+  Verdict,
+} from "./types";
+import { formatWon, isoLocal, kstParts } from "./format";
+
+// Deterministic eligibility engine.
+// Every requirement resolves to pass / fail / unknown with a one-line reason.
+// Any fail → 참여불가, any unknown → 확인필요, otherwise 참여가능.
+// Nothing here guesses: when the profile lacks the fact, the answer is unknown,
+// and a notice whose attachments were not read can never be 참여가능.
+// Notes keep variable values in parentheses so Korean particles stay correct.
+
+const CREDIT_ORDER = [
+  "AAA", "AA+", "AA0", "AA-", "A+", "A0", "A-",
+  "BBB+", "BBB0", "BBB-", "BB+", "BB0", "BB-",
+  "B+", "B0", "B-", "CCC+", "CCC0", "CCC-", "CC", "C", "D",
+];
+
+export const CREDIT_GRADES: readonly string[] = CREDIT_ORDER;
+
+/** 시·도 the profile can choose from (전남광주통합특별시: 2026-07-01). */
+export const REGIONS = [
+  "서울", "부산", "대구", "인천", "대전", "울산", "세종", "경기",
+  "강원", "충북", "충남", "전북", "전남광주", "경북", "경남", "제주",
+];
+
+/** Full name for display, e.g. in the profile form. */
+export function regionLabel(region: string): string {
+  return region === "전남광주" ? "전남광주통합특별시" : region;
+}
+
+// Official and common spellings of each 시·도 → the short name in REGIONS.
+// Exact matches only: "광주시"(경기) or "고성군" must stay city-level. The
+// former 광주광역시 / 전라남도 are deliberately not mapped, since a notice
+// restricted to one of them is narrower than 전남광주 and must stay 확인필요.
+const REGION_ALIASES: { [name: string]: string } = {
+  서울특별시: "서울", 서울시: "서울",
+  부산광역시: "부산", 부산시: "부산",
+  대구광역시: "대구", 대구시: "대구",
+  인천광역시: "인천", 인천시: "인천",
+  대전광역시: "대전", 대전시: "대전",
+  울산광역시: "울산", 울산시: "울산",
+  세종특별자치시: "세종", 세종시: "세종",
+  경기도: "경기",
+  강원도: "강원", 강원특별자치도: "강원",
+  충청북도: "충북",
+  충청남도: "충남",
+  전라북도: "전북", 전북특별자치도: "전북",
+  전남광주통합특별시: "전남광주",
+  경상북도: "경북",
+  경상남도: "경남",
+  제주도: "제주", 제주특별자치도: "제주",
+};
+
+/** The REGIONS entry a 시·도 name refers to, or null for anything else (시·군·구, unknown names). */
+export function regionOf(name: string): string | null {
+  const n = name.trim().replace(/\s+/g, "");
+  if (REGIONS.includes(n)) return n;
+  return REGION_ALIASES[n] ?? null;
+}
+
+export const SIZE_LABEL: { [K in CompanySize]: string } = {
+  micro: "소상공인",
+  small: "소기업",
+  medium: "중기업",
+  large: "중견·대기업",
+};
+
+export const METHOD_LABEL: { [K in ContractMethod]: string } = {
+  negotiation: "협상에 의한 계약",
+  qualification: "적격심사",
+  other: "기타 계약방법",
+};
+
+export const METHOD_SHORT: { [K in ContractMethod]: string } = {
+  negotiation: "협상",
+  qualification: "적격심사",
+  other: "기타",
+};
+
+export const REQUIREMENTS_STATUS_LABEL: { [K in RequirementsStatus]: string } = {
+  pending: "첨부 문서 분석 전",
+  api_only: "공고 데이터만 확인",
+  extracted: "첨부 문서 분석 완료",
+  failed: "첨부 문서 분석 실패",
+  unsupported: "읽을 수 없는 첨부 형식",
+};
+
+const dotted = (iso: string) => iso.replaceAll("-", ".");
+
+// ---- requirements that the engine adds itself --------------------------------
+
+const ATTACHMENTS_PENDING: Requirement = {
+  id: "attachments-status",
+  title: "첨부 문서 참가자격",
+  rule: { type: "manual", reason: "첨부 문서의 참가자격 확인 필요" },
+  source: { kind: "attachment", label: "첨부 문서", quote: "첨부 문서 분석 전입니다." },
+};
+
+const ATTACHMENTS_UNREAD: Requirement = {
+  id: "attachments-status",
+  title: "첨부 문서 참가자격",
+  rule: { type: "manual", reason: "첨부 문서를 자동으로 읽지 못함" },
+  source: {
+    kind: "attachment",
+    label: "첨부 문서",
+    quote: "첨부 문서를 자동으로 읽지 못했습니다. 공고 원문의 참가자격을 직접 확인하세요.",
+  },
+};
+
+const NO_REQUIREMENTS: Requirement = {
+  id: "requirements-missing",
+  title: "참가자격",
+  rule: { type: "manual", reason: "참가자격 정보가 없어 판단할 수 없음" },
+  source: { kind: "api", label: "공고 데이터", quote: "수집된 참가자격 항목이 없습니다." },
+};
+
+/**
+ * The requirements the verdict is computed from: the notice's own, plus an
+ * unknown item while the attachments have not been read (or could not be).
+ */
+export function effectiveRequirements(bid: Bid): Requirement[] {
+  const list = [...bid.requirements];
+  switch (bid.requirementsStatus) {
+    case "pending":
+    case "api_only":
+      list.push(ATTACHMENTS_PENDING);
+      break;
+    case "failed":
+    case "unsupported":
+      list.push(ATTACHMENTS_UNREAD);
+      break;
+    case "extracted":
+      break;
+  }
+  if (list.length === 0) list.push(NO_REQUIREMENTS);
+  return list;
+}
+
+// ---- checks -------------------------------------------------------------------
+
+interface Ctx {
+  /** KST date, YYYY-MM-DD */
+  today: string;
+  /** KST date of the bid deadline, YYYY-MM-DD */
+  due: string;
+  year: number;
+}
+
+function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckResult {
+  const rule = req.rule;
+  const result = (status: CheckStatus, note: string): CheckResult => ({ requirement: req, status, note });
+  const pass = (note: string) => result("pass", note);
+  const fail = (note: string) => result("fail", note);
+  const unknown = (note: string) => result("unknown", note);
+
+  switch (rule.type) {
+    case "license": {
+      const held = profile.licenses.find((l) => rule.anyOf.includes(l.code));
+      return held
+        ? pass(`${held.name} [${held.code}] 등록 업종으로 충족`)
+        : fail(`요구 업종(${req.source.quote})을 등록하지 않음`);
+    }
+    case "region": {
+      const allowed = rule.allowed === "nationwide" ? [] : rule.allowed.map((a) => regionOf(a) ?? a.trim());
+      if (rule.allowed === "nationwide" || allowed.includes("전국")) return pass("지역 제한 없음(전국)");
+      if (!profile.region) return unknown("본사 소재지가 입력되지 않음");
+      if (allowed.includes(profile.region)) {
+        return pass(`본사 소재지(${profile.region})가 참가 가능 지역에 포함`);
+      }
+      // 시·군 단위 제한은 시·도만 아는 프로필로 판단할 수 없다.
+      if (allowed.some((a) => !REGIONS.includes(a))) {
+        return unknown(`시·군 단위 지역 제한(${allowed.join(", ")}). 본점 소재 시·군을 확인`);
+      }
+      return fail(`본사 소재지(${profile.region})가 참가 가능 지역(${allowed.join(", ")})에 없음`);
+    }
+    case "companySize": {
+      return rule.allowed.includes(profile.size)
+        ? pass(`기업 규모(${SIZE_LABEL[profile.size]})가 ${req.title} 요건 충족`)
+        : fail(`${req.title} 대상이 아님(현재 ${SIZE_LABEL[profile.size]})`);
+    }
+    case "directProduction": {
+      const cert = profile.directProduction.find((d) => d.product === rule.product);
+      if (!cert) return fail(`직접생산확인 증명서(${rule.product}) 없음`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cert.validUntil)) return unknown("직접생산확인 유효기간이 입력되지 않음");
+      if (cert.validUntil < ctx.today) return fail(`직접생산확인 유효기간 만료(${dotted(cert.validUntil)})`);
+      if (cert.validUntil < ctx.due) {
+        return unknown(`입찰 마감(${dotted(ctx.due)}) 전에 유효기간 만료(${dotted(cert.validUntil)}). 갱신 여부 확인`);
+      }
+      return pass(`직접생산확인 유효(~${dotted(cert.validUntil)})`);
+    }
+    case "record": {
+      if (profile.records.length === 0) return unknown("프로필에 수행 실적이 없어 판단할 수 없음");
+      const kw = new Set(rule.keywords.map((k) => k.toLowerCase()));
+      const matching = profile.records.filter(
+        (r) => ctx.year - r.year <= rule.withinYears && r.keywords.some((k) => kw.has(k.toLowerCase())),
+      );
+      type Rec = (typeof matching)[number];
+      const largest = (list: Rec[]) =>
+        list.reduce<Rec | undefined>((m, r) => (!m || r.amount > m.amount ? r : m), undefined);
+      const qualifying = matching.filter((r) => r.amount >= rule.minAmount);
+      // A record completed exactly `withinYears` ago may or may not count:
+      // the profile stores only the year, so that case stays unknown.
+      const inside = largest(qualifying.filter((r) => ctx.year - r.year < rule.withinYears));
+      if (inside) {
+        const basis = rule.minAmount > 0 ? `기준(${formatWon(rule.minAmount)}) 이상` : "기준 충족";
+        return pass(`'${inside.title}'(${formatWon(inside.amount)}) 실적이 ${basis}`);
+      }
+      const edge = largest(qualifying);
+      if (edge) return unknown(`'${edge.title}'(${edge.year}년) 실적이 기간 경계에 있음. 완료 월 확인`);
+      const top = largest(matching);
+      if (top) {
+        return unknown(
+          `유사 실적(최대 ${formatWon(top.amount)})이 기준(${formatWon(rule.minAmount)})에 못 미침. 합산 인정 여부를 공고문에서 확인`,
+        );
+      }
+      return unknown(`최근 ${rule.withinYears}년 유사 실적을 찾지 못함. 실적 인정 범위를 공고문에서 확인`);
+    }
+    case "credit": {
+      const have = CREDIT_ORDER.indexOf(profile.creditGrade);
+      const need = CREDIT_ORDER.indexOf(rule.minGrade);
+      if (have < 0) return unknown("프로필에 신용평가등급이 없음");
+      if (need < 0) return unknown(`신용평가등급 기준(${rule.minGrade})을 해석하지 못함. 공고문에서 확인`);
+      return have <= need
+        ? pass(`신용평가등급 ${profile.creditGrade}, 기준(${rule.minGrade} 이상) 충족`)
+        : fail(`신용평가등급 ${profile.creditGrade}, 기준(${rule.minGrade} 이상)에 미달`);
+    }
+    case "manual":
+      return unknown(rule.reason);
+  }
+}
+
+function overall(checks: CheckResult[]): Verdict {
+  if (checks.some((c) => c.status === "fail")) return "no";
+  if (checks.some((c) => c.status === "unknown")) return "check";
+  return "go";
+}
+
+function fitScore(bid: Bid, profile: Profile): { fit: number; reasons: string[] } {
+  const reasons: string[] = [];
+  const interests = new Set(profile.interests.map((s) => s.toLowerCase()));
+  const hits = bid.keywords.filter((k) => interests.has(k.toLowerCase()));
+  let fit = 30 + Math.min(hits.length, 4) * 12;
+  if (hits.length) reasons.push(`관심 키워드 ${hits.slice(0, 3).join(", ")}`);
+
+  // An unpublished 추정가격 neither helps nor hurts.
+  if (bid.estPrice !== null) {
+    if (bid.estPrice >= profile.amountMin && bid.estPrice <= profile.amountMax) {
+      fit += 12;
+      reasons.push("희망 금액대");
+    } else {
+      fit -= 10;
+    }
+  }
+
+  if (profile.records.some((r) => r.agency === bid.agency)) {
+    fit += 10;
+    reasons.push("같은 기관 수행 이력");
+  }
+  return { fit: Math.max(5, Math.min(99, fit)), reasons };
+}
+
+/** Match one notice against the profile. `now` decides "today" (KST) for expiry checks. */
+export function matchBid(bid: Bid, profile: Profile, now: Date = new Date()): MatchResult {
+  const ctx: Ctx = { today: isoLocal(now), due: isoLocal(bid.closeAt), year: kstParts(now).year };
+  const title = bid.title.toLowerCase();
+  const excluded = profile.excludes.find((x) => x.trim() && title.includes(x.trim().toLowerCase()));
+  const checks = effectiveRequirements(bid).map((r) => checkRequirement(r, profile, ctx));
+  const { fit, reasons } = fitScore(bid, profile);
+  return { bid, verdict: overall(checks), checks, fit, fitReasons: reasons, excludedBy: excluded };
+}
+
+const VERDICT_ORDER: { [K in Verdict]: number } = { go: 0, check: 1, no: 2 };
+
+const closeTime = (b: Bid) => {
+  const t = Date.parse(b.closeAt);
+  return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+};
+
+/** Verdict first, then the nearest deadline, then the best fit. */
+export function sortMatches(list: MatchResult[]): MatchResult[] {
+  return [...list].sort(
+    (a, b) =>
+      VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] || closeTime(a.bid) - closeTime(b.bid) || b.fit - a.fit,
+  );
+}
+
+/** Every bid, matched; excluded ones are kept and flagged. */
+export function matchEvery(bids: Bid[], profile: Profile, now: Date = new Date()): MatchResult[] {
+  return sortMatches(bids.map((b) => matchBid(b, profile, now)));
+}
+
+/** The feed: excluded bids removed. */
+export function matchAll(bids: Bid[], profile: Profile, now: Date = new Date()): MatchResult[] {
+  return matchEvery(bids, profile, now).filter((m) => !m.excludedBy);
+}
+
+export const VERDICT_LABEL: { [K in Verdict]: string } = {
+  go: "참여가능",
+  check: "확인필요",
+  no: "참여불가",
+};
+
+export const STATUS_LABEL = { pass: "충족", fail: "미충족", unknown: "확인필요" } as const;

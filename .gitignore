@@ -1,8 +1,20 @@
+# dependencies (root app and prototype/)
 node_modules/
+
+# build outputs
+.next/
+out/
 dist/
 dist-artifact/
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+
+# env and local tooling
 .env
 .env.*
+!.env.example
+.vercel/
 *.log
 .DS_Store
 qa/

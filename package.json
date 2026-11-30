@@ -1,26 +1,39 @@
 {
   "name": "bidpilot",
   "private": true,
-  "version": "0.1.0",
-  "type": "module",
+  "version": "0.2.0",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "artifact": "npm run build && node scripts/build-artifact.mjs",
-    "typecheck": "tsc --noEmit"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "collect:once": "tsx scripts/collect-once.ts"
   },
   "dependencies": {
-    "lucide-react": "0.460.0",
-    "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "@anthropic-ai/sdk": "1.14.0",
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.119.2",
+    "@vercel/schedules": "0.0.3",
+    "fast-xml-parser": "5.12.1",
+    "jszip": "3.10.2",
+    "lucide-react": "1.84.0",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "unpdf": "2.2.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/react": "18.3.12",
-    "@types/react-dom": "18.3.1",
-    "@vitejs/plugin-react": "4.3.4",
-    "axe-core": "4.10.2",
-    "typescript": "5.6.3",
-    "vite": "5.4.11",
-    "vite-plugin-singlefile": "2.0.3"
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }

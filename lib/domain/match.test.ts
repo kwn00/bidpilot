@@ -1,0 +1,300 @@
+import { describe, expect, it } from "vitest";
+import { getDemoData } from "../demo";
+import {
+  REGIONS,
+  effectiveRequirements,
+  matchAll,
+  matchBid,
+  matchEvery,
+  regionOf,
+  sortMatches,
+} from "./match";
+import type { Bid, Profile, Requirement } from "./types";
+
+// A fixed Tuesday morning in Korea (2026-12-01 10:00 KST).
+const NOW = new Date("2026-12-01T01:00:00Z");
+/** formatWon keeps 억 and 만원 together with a no-break space. */
+const NB = "\u00a0";
+const demo = getDemoData(NOW);
+const profile = demo.profile;
+const bid = (id: string): Bid => {
+  const b = demo.bids.find((x) => x.id === id);
+  if (!b) throw new Error(`demo bid ${id} missing`);
+  return b;
+};
+const check = (m: ReturnType<typeof matchBid>, id: string) => {
+  const c = m.checks.find((x) => x.requirement.id === id);
+  if (!c) throw new Error(`check ${id} missing`);
+  return c;
+};
+
+const req = (id: string, rule: Requirement["rule"], quote = "공고문 원문"): Requirement => ({
+  id,
+  title: id,
+  rule,
+  source: { kind: "attachment", label: "입찰공고문", quote },
+});
+
+/** A minimal live-looking notice; override what a test needs. */
+function liveBid(over: Partial<Bid> = {}): Bid {
+  return {
+    id: "R26BK00000001-000",
+    source: "live",
+    no: "R26BK00000001",
+    ord: "000",
+    title: "테스트 정보시스템 유지관리",
+    agency: "테스트기관",
+    localGov: false,
+    workType: "일반용역",
+    method: "other",
+    estPrice: null,
+    postedAt: "2026-11-30T00:30:00Z",
+    closeAt: "2026-12-08T01:00:00Z",
+    openAt: "2026-12-08T02:00:00Z",
+    attachments: [],
+    keywords: [],
+    summary: "",
+    scope: [],
+    requirements: [],
+    requirementsStatus: "extracted",
+    competition: {},
+    ...over,
+  };
+}
+
+describe("demo verdicts (prototype behaviour)", () => {
+  it("matches every demo notice to the same verdict as the prototype", () => {
+    const verdicts = Object.fromEntries(matchEvery(demo.bids, profile, NOW).map((m) => [m.bid.id, m.verdict]));
+    expect(verdicts).toEqual({
+      b01: "go", b02: "go", b03: "go", b05: "go", b12: "go",
+      b04: "check", b06: "check", b07: "check", b08: "check",
+      b09: "no", b10: "no", b11: "no", b13: "no", b14: "no", b15: "no", b16: "no", b17: "no", b18: "no",
+    });
+  });
+
+  it("b01 is 참여가능 with every requirement met", () => {
+    const m = matchBid(bid("b01"), profile, NOW);
+    expect(m.verdict).toBe("go");
+    expect(m.checks.every((c) => c.status === "pass")).toBe(true);
+    // The largest qualifying record is quoted.
+    expect(check(m, "record").note).toBe(`'솔빛교육청 학사행정시스템 기능개선'(2억${NB}6,000만원) 실적이 기준(1억원) 이상`);
+    expect(check(m, "license").note).toBe("소프트웨어사업자(컴퓨터관련서비스사업) [1468] 등록 업종으로 충족");
+  });
+
+  it("b04 needs a check because the largest similar record is below the amount", () => {
+    const m = matchBid(bid("b04"), profile, NOW);
+    expect(m.verdict).toBe("check");
+    const c = check(m, "record");
+    expect(c.status).toBe("unknown");
+    // Values sit in parentheses so the particle after them stays correct.
+    expect(c.note).toBe(`유사 실적(최대 2억${NB}6,000만원)이 기준(3억원)에 못 미침. 합산 인정 여부를 공고문에서 확인`);
+  });
+
+  it("b10 fails on region and b16 on license", () => {
+    expect(check(matchBid(bid("b10"), profile, NOW), "region").note).toBe("본사 소재지(서울)가 참가 가능 지역(부산)에 없음");
+    const m16 = matchBid(bid("b16"), profile, NOW);
+    expect(m16.verdict).toBe("no");
+    expect(check(m16, "license").note).toBe("요구 업종(정보통신공사업 [0036])을 등록하지 않음");
+  });
+
+  it("company size: 중기업 cannot enter a 소기업·소상공인 notice", () => {
+    const m = matchBid(bid("b02"), { ...profile, size: "medium" }, NOW);
+    expect(m.verdict).toBe("no");
+    expect(check(m, "size").note).toBe("소기업·소상공인 제한경쟁 대상이 아님(현재 중기업)");
+  });
+});
+
+describe("direct production (직접생산확인)", () => {
+  const withDp = (validUntil: string): Profile => ({
+    ...profile,
+    directProduction: [{ product: "정보시스템유지관리서비스", validUntil }],
+  });
+
+  it("expiring after today but before the deadline → 확인필요", () => {
+    // b01 closes 6 business days after Tuesday 2026-12-01: Wednesday 2026-12-09 (KST).
+    const m = matchBid(bid("b01"), withDp("2026-12-05"), NOW);
+    expect(m.verdict).toBe("check");
+    expect(check(m, "dp").note).toBe("입찰 마감(2026.12.09) 전에 유효기간 만료(2026.12.05). 갱신 여부 확인");
+  });
+
+  it("already expired → 참여불가", () => {
+    const m = matchBid(bid("b01"), withDp("2026-11-30"), NOW);
+    expect(m.verdict).toBe("no");
+    expect(check(m, "dp").note).toBe("직접생산확인 유효기간 만료(2026.11.30)");
+  });
+
+  it("missing validity date → 확인필요", () => {
+    const m = matchBid(bid("b01"), withDp(""), NOW);
+    expect(check(m, "dp").status).toBe("unknown");
+  });
+
+  it("uses the Korean calendar day, not the server's UTC day", () => {
+    // 2026-11-30 15:30 UTC is already 2026-12-01 00:30 in Seoul.
+    const lateUtc = new Date("2026-11-30T15:30:00Z");
+    const m = matchBid(bid("b01"), withDp("2026-11-30"), lateUtc);
+    expect(check(m, "dp").status).toBe("fail");
+  });
+});
+
+describe("region", () => {
+  const regionBid = (allowed: string[] | "nationwide") =>
+    liveBid({ requirements: [req("region", { type: "region", allowed })] });
+
+  it("includes the integrated 전남광주 region", () => {
+    expect(REGIONS).toContain("전남광주");
+    expect(regionOf("전남광주통합특별시")).toBe("전남광주");
+  });
+
+  it("normalises official 시·도 names but keeps 시·군 names city-level", () => {
+    expect(regionOf("서울특별시")).toBe("서울");
+    expect(regionOf("강원특별자치도")).toBe("강원");
+    expect(regionOf(" 경기도 ")).toBe("경기");
+    expect(regionOf("광주시")).toBeNull(); // 경기도 광주시
+    expect(regionOf("광주광역시")).toBeNull(); // narrower than 전남광주
+    expect(regionOf("수원시")).toBeNull();
+  });
+
+  it("passes on a full 시·도 name", () => {
+    const m = matchBid(regionBid(["서울특별시"]), profile, NOW);
+    expect(check(m, "region").status).toBe("pass");
+  });
+
+  it("a 시·군 restriction cannot be decided from the 시·도 → 확인필요", () => {
+    const m = matchBid(regionBid(["수원시"]), profile, NOW);
+    expect(m.verdict).toBe("check");
+    expect(check(m, "region").note).toBe("시·군 단위 지역 제한(수원시). 본점 소재 시·군을 확인");
+  });
+
+  it("a mix of 시·도 and 시·군 stays 확인필요 when the 시·도 does not match", () => {
+    const m = matchBid(regionBid(["부산", "춘천시"]), { ...profile, region: "강원" }, NOW);
+    expect(check(m, "region").status).toBe("unknown");
+  });
+
+  it("fails when only other 시·도 are allowed, and asks when the profile has none", () => {
+    expect(check(matchBid(regionBid(["부산"]), profile, NOW), "region").status).toBe("fail");
+    expect(check(matchBid(regionBid(["부산"]), { ...profile, region: "" }, NOW), "region").status).toBe("unknown");
+    expect(check(matchBid(regionBid("nationwide"), profile, NOW), "region").note).toBe("지역 제한 없음(전국)");
+    expect(check(matchBid(regionBid(["전국"]), { ...profile, region: "" }, NOW), "region").status).toBe("pass");
+  });
+});
+
+describe("records (수행 실적)", () => {
+  const recordBid = (withinYears: number, minAmount = 100_000_000) =>
+    liveBid({ requirements: [req("record", { type: "record", keywords: ["유지관리"], minAmount, withinYears })] });
+  const single = (year: number, amount = 150_000_000): Profile => ({
+    ...profile,
+    records: [{ id: "r", title: "가람시 유지관리", agency: "가람시청", amount, year, keywords: ["유지관리"] }],
+  });
+
+  it("a record completed exactly `withinYears` ago is a boundary case → 확인필요", () => {
+    const m = matchBid(recordBid(3), single(2023), NOW);
+    expect(check(m, "record").note).toBe("'가람시 유지관리'(2023년) 실적이 기간 경계에 있음. 완료 월 확인");
+  });
+
+  it("inside the window → pass; outside → not found", () => {
+    expect(check(matchBid(recordBid(3), single(2024), NOW), "record").status).toBe("pass");
+    expect(check(matchBid(recordBid(3), single(2020), NOW), "record").note).toBe(
+      "최근 3년 유사 실적을 찾지 못함. 실적 인정 범위를 공고문에서 확인",
+    );
+  });
+
+  it("no records at all → 확인필요, never 참여불가", () => {
+    const m = matchBid(recordBid(3), { ...profile, records: [] }, NOW);
+    expect(check(m, "record").note).toBe("프로필에 수행 실적이 없어 판단할 수 없음");
+    expect(m.verdict).toBe("check");
+  });
+
+  it("minAmount 0 says 기준 충족", () => {
+    expect(check(matchBid(recordBid(3, 0), single(2025), NOW), "record").note).toBe(
+      `'가람시 유지관리'(1억${NB}5,000만원) 실적이 기준 충족`,
+    );
+  });
+});
+
+describe("credit", () => {
+  const creditBid = (minGrade: string) => liveBid({ requirements: [req("credit", { type: "credit", minGrade })] });
+  it("compares grades on the rating scale", () => {
+    expect(check(matchBid(creditBid("BBB-"), profile, NOW), "credit").status).toBe("pass");
+    expect(check(matchBid(creditBid("A0"), profile, NOW), "credit").status).toBe("fail");
+  });
+  it("an unreadable grade on either side stays 확인필요", () => {
+    expect(check(matchBid(creditBid("BBB-"), { ...profile, creditGrade: "" }, NOW), "credit").status).toBe("unknown");
+    expect(check(matchBid(creditBid("B++"), profile, NOW), "credit").status).toBe("unknown");
+  });
+});
+
+describe("exclude keywords", () => {
+  it("flags b12 (하드웨어) and keeps it out of the feed only", () => {
+    const m = matchBid(bid("b12"), profile, NOW);
+    expect(m.excludedBy).toBe("하드웨어");
+    expect(matchEvery(demo.bids, profile, NOW).some((x) => x.bid.id === "b12")).toBe(true);
+    expect(matchAll(demo.bids, profile, NOW).some((x) => x.bid.id === "b12")).toBe(false);
+  });
+  it("ignores blank exclude entries", () => {
+    expect(matchBid(bid("b01"), { ...profile, excludes: ["  ", ""] }, NOW).excludedBy).toBeUndefined();
+  });
+});
+
+describe("live data: attachments not read yet", () => {
+  const passing = [req("license", { type: "license", anyOf: ["1468"] }), req("region", { type: "region", allowed: "nationwide" })];
+
+  it.each(["pending", "api_only"] as const)("%s adds an unknown attachment item, so never 참여가능", (status) => {
+    const b = liveBid({ requirements: passing, requirementsStatus: status });
+    const m = matchBid(b, profile, NOW);
+    expect(m.verdict).toBe("check");
+    const last = m.checks[m.checks.length - 1];
+    expect(last.status).toBe("unknown");
+    expect(last.note).toBe("첨부 문서의 참가자격 확인 필요");
+    expect(last.requirement.source).toEqual({ kind: "attachment", label: "첨부 문서", quote: "첨부 문서 분석 전입니다." });
+  });
+
+  it.each(["failed", "unsupported"] as const)("%s says the attachments could not be read", (status) => {
+    const m = matchBid(liveBid({ requirements: passing, requirementsStatus: status }), profile, NOW);
+    expect(m.verdict).toBe("check");
+    expect(m.checks[m.checks.length - 1].note).toBe("첨부 문서를 자동으로 읽지 못함");
+  });
+
+  it("a failing API requirement still wins over the pending attachment", () => {
+    const b = liveBid({
+      requirements: [req("license", { type: "license", anyOf: ["0036"] }, "정보통신공사업 [0036]")],
+      requirementsStatus: "pending",
+    });
+    expect(matchBid(b, profile, NOW).verdict).toBe("no");
+  });
+
+  it("extracted notices are judged on their own requirements", () => {
+    const b = liveBid({ requirements: passing, requirementsStatus: "extracted" });
+    expect(effectiveRequirements(b)).toHaveLength(2);
+    expect(matchBid(b, profile, NOW).verdict).toBe("go");
+  });
+
+  it("an extracted notice with no requirements at all is not 참여가능", () => {
+    const m = matchBid(liveBid({ requirements: [], requirementsStatus: "extracted" }), profile, NOW);
+    expect(m.verdict).toBe("check");
+    expect(m.checks).toHaveLength(1);
+  });
+});
+
+describe("method other and unknown 추정가격", () => {
+  it("match runs and the missing price neither adds nor subtracts fit", () => {
+    const base = liveBid({ keywords: ["유지관리"], requirements: [], requirementsStatus: "pending" });
+    const unknownPrice = matchBid(base, profile, NOW);
+    expect(unknownPrice.fit).toBe(30 + 12);
+    expect(unknownPrice.fitReasons).toEqual(["관심 키워드 유지관리"]);
+    expect(matchBid({ ...base, estPrice: 100_000_000 }, profile, NOW).fit).toBe(30 + 12 + 12);
+    expect(matchBid({ ...base, estPrice: 5_000_000_000 }, profile, NOW).fit).toBe(30 + 12 - 10);
+  });
+});
+
+describe("sortMatches", () => {
+  it("orders by verdict, then the nearest deadline, then fit", () => {
+    const sorted = sortMatches(matchEvery(demo.bids, profile, NOW));
+    const rank = { go: 0, check: 1, no: 2 } as const;
+    for (let i = 1; i < sorted.length; i++) {
+      const a = sorted[i - 1];
+      const b = sorted[i];
+      expect(rank[a.verdict]).toBeLessThanOrEqual(rank[b.verdict]);
+      if (a.verdict === b.verdict) expect(Date.parse(a.bid.closeAt)).toBeLessThanOrEqual(Date.parse(b.bid.closeAt));
+    }
+  });
+});
