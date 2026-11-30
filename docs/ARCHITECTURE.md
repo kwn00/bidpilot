@@ -31,6 +31,20 @@
 
 이 엔진은 데이터 출처와 무관하게 `Bid.requirements` 구조만 보고 판정하므로, 수집 파이프라인이 같은 구조를 채우면 화면 코드는 바뀌지 않습니다.
 
+## 현재 구현 (Next.js 앱)
+
+| 역할 | 구현 | 위치 |
+| --- | --- | --- |
+| 웹 | Next.js 16 App Router, 서버 컴포넌트가 데이터를 읽고 판정은 브라우저에서 보는 사람의 프로필로 계산 | `app/`, `components/` |
+| 데이터 선택 | Supabase가 설정되어 있고 마감 전 공고가 한 건 이상이면 실데이터, 아니면 가상 데모 | `lib/data/index.ts` |
+| 수집 | Vercel Schedules 비공개 함수(하루 4회, Asia/Seoul). 최근 48시간, 등록·변경 두 트랙, 조회기간 6일 단위 분할, 면허제한·참가지역·첨부 보조 조회 | `lib/g2b/`, `app/api/jobs/collect` |
+| 저장 | Supabase Postgres. `bids`는 `공고번호-차수` 키로 upsert, 고객 데이터(`profiles`, `watchlist`)는 행 수준 보안 | `supabase/migrations/` |
+| 자격요건 추출 | 수집 30분 뒤 실행. 첨부를 내려받아(허용 도메인·공인 IP만) PDF/HWPX/HWP 텍스트로 바꾸고 Claude Haiku 5.5로 공고당 한 번 구조화. 인용문이 원문에 없으면 버리고, 덜 읽었으면 확인필요 유지 | `lib/extract/`, `app/api/jobs/extract` |
+| 문장 다듬기 | 로그인 사용자만, 하루 한도(기본 20회). 공고는 서버에서 다시 읽고 Claude Sonnet 5.5로 스트리밍 | `lib/ai/`, `app/api/ai/` |
+| 로그인 | Supabase Auth 이메일 매직 링크. `proxy.ts`가 세션만 갱신하고, 권한은 RLS와 서버 액션에서 확인 | `lib/supabase/`, `app/login/`, `app/auth/` |
+
+설정 순서는 [`SETUP.md`](SETUP.md), 로그인 설정은 [`AUTH.md`](AUTH.md)에 있습니다.
+
 ## 중간 단계 대안 (서버 없이 파일럿)
 
 정해진 시간에 Claude 예약 작업이 공공데이터포털 API를 호출해 결과를 아티팩트 db에 써 넣는 방식도 가능합니다. 소수 파일럿 고객용으로는 쓸 만하지만 예약 실행 비용, 네트워크 허용, 첨부 처리 한계가 있어 정식 서비스에는 서버 구성을 권합니다.

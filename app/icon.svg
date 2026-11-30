@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .bg { fill: #101626; }
+    .check { fill: none; stroke: #eef1f6; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+    .dot { fill: #cf3a28; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #e9edf6; }
+      .check { stroke: #0a0e16; }
+      .dot { fill: #ff6b56; }
+    }
+  </style>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="9" class="bg" />
+  <path d="M10 17.5l4 4 8.5-10" class="check" />
+  <circle cx="23.5" cy="9" r="2.2" class="dot" />
+</svg>

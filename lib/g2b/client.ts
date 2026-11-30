@@ -1,0 +1,269 @@
+import "server-only";
+
+// HTTP client for 공공데이터포털 조달청 OpenAPI.
+//
+// - Every response is checked through parseEnvelope (header.resultCode):
+//   03 → empty list, 07/22/30… → typed errors (envelope.ts).
+// - Timeout per request; 2 retries on network errors, timeouts, HTTP 5xx/429
+//   and transient result codes, with exponential backoff.
+// - Pages until totalCount at the largest page size the API accepts
+//   (drops to SAFE_PAGE_SIZE once if PAGE_SIZE is rejected).
+// - Tries each address of a service in order (spec.ts ServiceSpec) and keeps
+//   the one that answers.
+// - The service key never reaches a log line or an error message: URLs are
+//   redacted and messages pass through redactSecret.
+
+import { PAGE_SIZE, SAFE_PAGE_SIZE, type ServiceSpec, type ServiceVariant } from "./spec";
+import { G2bError, G2bKeyError, parseEnvelope, redactSecret, redactUrl, type G2bItem } from "./envelope";
+
+export type QueryParams = { [key: string]: string | number | undefined };
+
+export interface G2bClientOptions {
+  /** 공공데이터포털 Decoding key. An Encoding key (with %xx) is decoded once. */
+  serviceKey: string;
+  fetch?: typeof fetch;
+  /** Per request, including reading the body. Default 25 s. */
+  timeoutMs?: number;
+  /** Retries after the first attempt. Default 2. */
+  retries?: number;
+  /** Base backoff in ms (doubled per retry, plus jitter). Default 600. */
+  backoffMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  pageSize?: number;
+  /** Hard cap on pages per list call (keeps a run inside its time and traffic budget). Default 40. */
+  maxPages?: number;
+  /** Parallel page requests within one list call. Default 3. */
+  concurrency?: number;
+  log?: (line: string) => void;
+}
+
+export interface ListResult {
+  items: G2bItem[];
+  totalCount: number;
+  /** Pages actually fetched. */
+  pages: number;
+  /** True when maxPages stopped paging early or the API returned fewer rows than it reported. */
+  truncated: boolean;
+  /** ServiceVariant.id that answered. */
+  variant: string;
+}
+
+export interface ListOptions {
+  /** Overrides the client's maxPages for this call. */
+  maxPages?: number;
+}
+
+export interface G2bClient {
+  list(service: ServiceSpec, operation: string, params: QueryParams, options?: ListOptions): Promise<ListResult>;
+  /** The variant id a service resolved to in this process, if any call succeeded. */
+  variantOf(service: ServiceSpec): string | null;
+  /** HTTP requests sent so far (all attempts), total and per operation. */
+  stats(): { requests: number; byOperation: { [operation: string]: number } };
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The key as the API expects it before URL encoding: decode once if it arrived pre-encoded. */
+export function normalizeServiceKey(key: string): string {
+  const k = key.trim();
+  if (!/%[0-9A-Fa-f]{2}/.test(k)) return k;
+  try {
+    return decodeURIComponent(k);
+  } catch {
+    return k;
+  }
+}
+
+/** Variant fallback triggers: the address does not exist (12, 404), or the key is not registered or approved for it (30, 20). */
+function shouldTryNextVariant(err: unknown): boolean {
+  return err instanceof G2bError && (err.kind === "noService" || (err.kind === "key" && (err.code === "30" || err.code === "20")));
+}
+
+export function createG2bClient(options: G2bClientOptions): G2bClient {
+  const serviceKey = normalizeServiceKey(options.serviceKey);
+  if (!serviceKey) throw new G2bError("key", "DATA_GO_KR_SERVICE_KEY가 설정되지 않았습니다", { code: "" });
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 25_000;
+  const retries = options.retries ?? 2;
+  const backoffMs = options.backoffMs ?? 600;
+  const sleep = options.sleep ?? defaultSleep;
+  const maxPages = options.maxPages ?? 40;
+  const concurrency = Math.max(1, options.concurrency ?? 3);
+  const log = options.log ?? (() => {});
+  let pageSize = options.pageSize ?? PAGE_SIZE;
+
+  const resolved = new Map<string, number>();
+  const byOperation: { [operation: string]: number } = {};
+  let requests = 0;
+
+  const safe = (text: string) => redactSecret(text, serviceKey);
+
+  function buildUrl(variant: ServiceVariant, operation: string, params: QueryParams): string {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === "") continue;
+      if (k === "serviceKey") continue;
+      qs.set(k, String(v));
+    }
+    qs.set("type", "json");
+    // URLSearchParams encodes the decoded key exactly once.
+    qs.set("serviceKey", serviceKey);
+    return `${variant.baseUrl}/${operation}${variant.suffix}?${qs.toString()}`;
+  }
+
+  async function fetchOnce(url: string, opName: string) {
+    requests++;
+    byOperation[opName] = (byOperation[opName] ?? 0) + 1;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      let res: Response;
+      try {
+        res = await fetchImpl(url, { signal: controller.signal, headers: { accept: "application/json" }, cache: "no-store" });
+      } catch (err) {
+        if (controller.signal.aborted) throw new G2bError("timeout", `요청 시간 초과(${timeoutMs}ms)`);
+        throw new G2bError("network", `네트워크 오류: ${safe(describeFetchError(err))}`);
+      }
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (err) {
+        if (controller.signal.aborted) throw new G2bError("timeout", `응답 읽기 시간 초과(${timeoutMs}ms)`);
+        throw new G2bError("network", `응답 읽기 오류: ${safe(err instanceof Error ? err.message : String(err))}`);
+      }
+      return parseEnvelope(text, res.status);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function request(url: string, opName: string) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fetchOnce(url, opName);
+      } catch (err) {
+        const retryable = err instanceof G2bError && err.retryable;
+        if (!retryable || attempt >= retries) {
+          if (err instanceof G2bError) {
+            // Name the operation; never let the key into the message.
+            err.message = safe(`${opName}: ${err.message}`);
+            throw err;
+          }
+          throw new G2bError("unknown", safe(`${opName}: ${err instanceof Error ? err.message : String(err)}`));
+        }
+        const wait = backoffMs * 2 ** attempt + Math.floor(Math.random() * backoffMs);
+        log(`[g2b] ${opName} retry ${attempt + 1}/${retries} in ${wait}ms: ${err instanceof Error ? safe(err.message) : "error"}`);
+        await sleep(wait);
+      }
+    }
+  }
+
+  /** Page 1 at the current page size, dropping to SAFE_PAGE_SIZE once if the size is rejected. */
+  async function firstPage(variant: ServiceVariant, operation: string, params: QueryParams) {
+    const opName = `${operation}${variant.suffix}`;
+    try {
+      return await request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: pageSize }), opName);
+    } catch (err) {
+      const sizeRejected = err instanceof G2bError && (err.kind === "range" || err.kind === "param");
+      if (!sizeRejected || pageSize <= SAFE_PAGE_SIZE) throw err;
+      log(`[g2b] ${opName}: numOfRows=${pageSize} rejected (${(err as G2bError).code}); retrying with ${SAFE_PAGE_SIZE}`);
+      pageSize = SAFE_PAGE_SIZE;
+      return request(buildUrl(variant, operation, { ...params, pageNo: 1, numOfRows: pageSize }), opName);
+    }
+  }
+
+  async function listOn(variant: ServiceVariant, operation: string, params: QueryParams, pageCap: number): Promise<ListResult> {
+    const opName = `${operation}${variant.suffix}`;
+    const started = Date.now();
+    const first = await firstPage(variant, operation, params);
+    const size = pageSize;
+    const totalCount = first.totalCount;
+    const totalPages = Math.max(1, Math.ceil(totalCount / size));
+    const lastPage = Math.min(totalPages, pageCap);
+    const pages: G2bItem[][] = [first.items];
+    let truncated = totalPages > pageCap;
+
+    const rest: number[] = [];
+    for (let p = 2; p <= lastPage; p++) rest.push(p);
+    let cursor = 0;
+    let fetched = 1;
+    const worker = async () => {
+      while (cursor < rest.length) {
+        const p = rest[cursor++];
+        const env = await request(buildUrl(variant, operation, { ...params, pageNo: p, numOfRows: size }), opName);
+        pages[p - 1] = env.items;
+        fetched++;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, rest.length) }, worker));
+
+    const items = pages.flatMap((p) => p ?? []);
+    if (items.length < Math.min(totalCount, lastPage * size)) truncated = true;
+    log(
+      `[g2b] ${opName} ${describeParams(params)} → ${items.length}/${totalCount} rows, ${fetched} page(s)` +
+        `${truncated ? " (truncated)" : ""} in ${Date.now() - started}ms`,
+    );
+    return { items, totalCount, pages: fetched, truncated, variant: variant.id };
+  }
+
+  return {
+    async list(service, operation, params, listOptions) {
+      const pageCap = Math.max(1, listOptions?.maxPages ?? maxPages);
+      const known = resolved.get(service.name);
+      const all = service.variants.map((_, i) => i);
+      const order = known === undefined ? all : [known, ...all.filter((i) => i !== known)];
+      for (let n = 0; n < order.length; n++) {
+        const variant = service.variants[order[n]];
+        try {
+          const result = await listOn(variant, operation, params, pageCap);
+          if (known === undefined) {
+            resolved.set(service.name, order[n]);
+            if (n > 0) log(`[g2b] ${service.name}: using address "${variant.id}"`);
+          }
+          return result;
+        } catch (err) {
+          // Before an address is settled, "no such service" and "key not registered" move on.
+          // Once settled, only a missing operation does (a key error there is real).
+          const moveOn = known === undefined ? shouldTryNextVariant(err) : err instanceof G2bError && err.kind === "noService";
+          if (!moveOn || n === order.length - 1) {
+            if (err instanceof G2bKeyError) {
+              throw new G2bKeyError(
+                `${err.message}. 공공데이터포털에서 ${service.name}(${service.datasetId}) 활용신청 승인과 Decoding 키를 확인하세요.`,
+                err.code,
+              );
+            }
+            throw err;
+          }
+          const e = err as G2bError;
+          log(`[g2b] ${service.name}: address "${variant.id}" unavailable for ${operation} (${e.code || e.kind}); trying the next one`);
+        }
+      }
+      throw new G2bError("unknown", `${service.name}: no address configured`);
+    },
+    variantOf(service) {
+      const i = resolved.get(service.name);
+      return i === undefined ? null : service.variants[i].id;
+    },
+    stats() {
+      return { requests, byOperation: { ...byOperation } };
+    },
+  };
+}
+
+/** "fetch failed (ENOTFOUND)": undici hides the reason in `cause`. */
+function describeFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: unknown }).cause;
+  const code = cause && typeof cause === "object" && "code" in cause ? String((cause as { code: unknown }).code) : "";
+  return code ? `${err.message} (${code})` : err.message;
+}
+
+function describeParams(params: QueryParams): string {
+  const keys = ["inqryDiv", "inqryBgnDt", "inqryEndDt", "bidNtceNo", "bfSpecRgstNo"];
+  return keys
+    .filter((k) => params[k] !== undefined)
+    .map((k) => `${k}=${params[k]}`)
+    .join(" ");
+}
+
+export { redactUrl };

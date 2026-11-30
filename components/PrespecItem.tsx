@@ -1,0 +1,65 @@
+import Link from "next/link";
+import { ArrowRight, Clock3, FileText } from "lucide-react";
+import type { Prespec } from "@/lib/domain/types";
+import { daysUntil, formatWon, shortDate } from "@/lib/domain/format";
+import { safeHref } from "./labels";
+
+// A pre-spec (사전규격). No state, so it renders on the server (사전규격 page)
+// and inside the client feed rail alike.
+
+export function PrespecItem({ p, compact }: { p: Prespec; compact?: boolean }) {
+  const converted = p.linkedBidIds.length > 0;
+  const closed = Date.parse(p.opinionCloseAt) < Date.now();
+  const left = daysUntil(p.opinionCloseAt);
+  const specs = p.specUrls
+    .map((s) => ({ name: s.name, href: safeHref(s.url) }))
+    .filter((s): s is { name: string; href: string } => s.href !== null);
+
+  return (
+    <article className={`prespec${compact ? " prespec--compact" : ""}`}>
+      <div className="prespec__top">
+        {converted ? (
+          <span className="tag">본공고 전환</span>
+        ) : closed ? (
+          <span className="tag">의견 마감됨</span>
+        ) : (
+          <span className={`tag ${left <= 2 ? "tag--hot" : "tag--accent"}`}>
+            <Clock3 aria-hidden="true" size={12} /> 의견 마감 {left <= 0 ? "오늘" : `D-${left}`}
+          </span>
+        )}
+        {p.estPrice !== null && <span className="prespec__price num">{formatWon(p.estPrice)}</span>}
+      </div>
+      <h3 className="prespec__title">{p.title}</h3>
+      <p className="prespec__meta">
+        {p.agency}
+        {!converted && p.expectedNoticeAt && <> · 공고 예상 {shortDate(p.expectedNoticeAt)}</>}
+      </p>
+      {!compact && (
+        <>
+          {p.highlights.length > 0 && (
+            <ul className="prespec__list">
+              {p.highlights.map((h) => (
+                <li key={h}>{h}</li>
+              ))}
+            </ul>
+          )}
+          <p className="prespec__foot">
+            <span className="mono">{p.no}</span>
+            {p.incumbent && <span>현 수행사 {p.incumbent}</span>}
+            {specs.map((s) => (
+              <a key={s.href} className="link prespec__link" href={s.href} target="_blank" rel="noopener noreferrer">
+                <FileText aria-hidden="true" size={13} /> {s.name || "규격서"}
+                <span className="sr-only">(새 창)</span>
+              </a>
+            ))}
+            {converted && (
+              <Link className="link prespec__link" href={`/bids/${encodeURIComponent(p.linkedBidIds[0])}`}>
+                본공고 보기 <ArrowRight aria-hidden="true" size={13} />
+              </Link>
+            )}
+          </p>
+        </>
+      )}
+    </article>
+  );
+}

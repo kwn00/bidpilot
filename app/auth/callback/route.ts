@@ -1,0 +1,61 @@
+import { NextResponse, type NextRequest } from "next/server";
+import type { EmailOtpType } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+import { safeNextPath } from "@/lib/supabase/redirect";
+
+// Where the magic link lands. Two link shapes are accepted:
+// - ?code=... (PKCE, the default): exchanged with the code verifier cookie that
+//   app/login/actions.ts set in this browser when the link was requested.
+// - ?token_hash=...&type=email: works in any browser, for projects whose
+//   Magic Link email template is changed as docs/AUTH.md describes.
+// On success the session cookies are set and the viewer goes to ?next (a
+// same-origin path only, never an absolute URL) or /. On failure: /login with
+// an error code the page explains.
+
+export const dynamic = "force-dynamic";
+
+const EMAIL_TYPES: readonly EmailOtpType[] = ["email", "magiclink", "signup", "invite"];
+
+function redirectTo(request: NextRequest, path: string): NextResponse {
+  const res = NextResponse.redirect(new URL(path, request.nextUrl.origin), { status: 303 });
+  // Carries Set-Cookie with the session: never cache it.
+  res.headers.set("Cache-Control", "private, no-cache, no-store, must-revalidate, max-age=0");
+  return res;
+}
+
+function toLogin(request: NextRequest, error: "link" | "unavailable", next: string): NextResponse {
+  const q = new URLSearchParams({ error });
+  if (next !== "/") q.set("next", next);
+  return redirectTo(request, `/login?${q.toString()}`);
+}
+
+export async function GET(request: NextRequest) {
+  const params = request.nextUrl.searchParams;
+  const next = safeNextPath(params.get("next"));
+
+  const supabase = await createClient();
+  if (!supabase) return toLogin(request, "unavailable", next);
+
+  const code = params.get("code");
+  const tokenHash = params.get("token_hash");
+  const type = params.get("type");
+
+  let failed: { code?: string; name: string } | null = null;
+  if (code) {
+    const flowId = params.get("sb_flow_id");
+    const { error } = await supabase.auth.exchangeCodeForSession(code, flowId ? { flowId } : undefined);
+    if (error) failed = error;
+  } else if (tokenHash && type && EMAIL_TYPES.includes(type)) {
+    const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: type as EmailOtpType });
+    if (error) failed = error;
+  } else {
+    // Supabase sends ?error=...&error_code=otp_expired when the link was already used or expired.
+    failed = { code: params.get("error_code") ?? undefined, name: "missing code" };
+  }
+
+  if (failed) {
+    console.warn("[auth] sign-in link rejected:", failed.code ?? failed.name);
+    return toLogin(request, "link", next);
+  }
+  return redirectTo(request, next);
+}

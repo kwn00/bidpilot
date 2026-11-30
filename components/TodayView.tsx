@@ -1,0 +1,379 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { ChevronDown, Radar, Search } from "lucide-react";
+import type { Bid, ContractMethod, MatchResult, Prespec, Verdict } from "@/lib/domain/types";
+import { VERDICT_LABEL, matchEvery } from "@/lib/domain/match";
+import { dayOfMonth, daysUntil, longToday, nextBusinessDays, sameKstDay, shortDate, weekdayName } from "@/lib/domain/format";
+import { BidCard } from "./BidCard";
+import { PrespecItem } from "./PrespecItem";
+import { SegmentedControl, useSettled } from "./controls";
+import { ModeBadge } from "./app-context";
+import { useWorkspace } from "./workspace";
+import { verdictCounts } from "./labels";
+
+type Filter = "all" | Verdict;
+type Sort = "verdict" | "due" | "fit";
+type Method = "all" | ContractMethod;
+type GroupKey = Verdict | "flat";
+
+const ORDER: Verdict[] = ["go", "check", "no"];
+/** Cards shown per group before "더 보기". */
+const PAGE = 30;
+/** Deadlines listed under the week strip before pointing to the feed. */
+const WEEK_LIST_MAX = 8;
+/** Dots that fit in one day cell of the week strip. */
+const WEEK_DOTS_MAX = 3;
+
+/** Lower-case and drop spaces, so "정보 시스템" finds "정보시스템". */
+const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+
+export function TodayView({ bids, prespecs, now }: { bids: Bid[]; prespecs: Prespec[]; now: string }) {
+  const { profile, watchlist, toggleWatch } = useWorkspace();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>("verdict");
+  const [method, setMethod] = useState<Method>("all");
+  const [query, setQuery] = useState("");
+  const [showNo, setShowNo] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const feedTitleRef = useRef<HTMLHeadingElement>(null);
+
+  // `now` comes from the server render, so the server HTML and the first
+  // client render agree on which notices are still open.
+  const nowMs = Date.parse(now);
+  const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
+  const every = useMemo(() => matchEvery(open, profile), [open, profile]);
+  const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
+  const hiddenCount = every.length - matches.length;
+  const counts = verdictCounts(matches);
+  const newToday = bids.filter((b) => sameKstDay(b.postedAt, now)).length;
+  const goThisWeek = matches.filter((m) => m.verdict === "go" && daysUntil(m.bid.closeAt, new Date(nowMs)) <= 7).length;
+  const methods = useMemo(() => new Set(open.map((b) => b.method)), [open]);
+  const watched = useMemo(() => new Set(watchlist), [watchlist]);
+
+  const q = fold(query.trim());
+  const list = useMemo(() => {
+    const out = matches.filter(
+      (m) =>
+        (method === "all" || m.bid.method === method) &&
+        (filter === "all" || m.verdict === filter) &&
+        (!q || fold(`${m.bid.title} ${m.bid.agency} ${m.bid.demandAgency ?? ""} ${m.bid.no}`).includes(q)),
+    );
+    if (sort === "due") out.sort((a, b) => Date.parse(a.bid.closeAt) - Date.parse(b.bid.closeAt));
+    if (sort === "fit") out.sort((a, b) => b.fit - a.fit);
+    return out;
+  }, [matches, filter, sort, method, q]);
+
+  // Paging restarts whenever the filters change.
+  const filterKey = `${filter}|${sort}|${method}|${q}`;
+  const [paging, setPaging] = useState<{ key: string; limits: Partial<Record<GroupKey, number>> }>({ key: filterKey, limits: {} });
+  const limits = paging.key === filterKey ? paging.limits : {};
+  const limitOf = (g: GroupKey) => limits[g] ?? PAGE;
+  const focusAfterMore = useRef<{ group: GroupKey; index: number } | null>(null);
+  const showMore = (g: GroupKey) => {
+    const prev = limitOf(g);
+    focusAfterMore.current = { group: g, index: prev };
+    setPaging({ key: filterKey, limits: { ...limits, [g]: prev + PAGE } });
+  };
+  // Move focus to the first newly shown card, so keyboard users continue
+  // where the list grew instead of at the button that moved down.
+  useEffect(() => {
+    const f = focusAfterMore.current;
+    if (!f) return;
+    focusAfterMore.current = null;
+    const link = document.querySelector<HTMLElement>(`#feed-list-${f.group} > li:nth-child(${f.index + 1}) .stretched`);
+    link?.focus();
+  }, [paging]);
+
+  // Tell screen-reader users what a filter or search change did.
+  const announce = useSettled(`공고 ${list.length}건 표시`, 400);
+
+  const grouped = sort === "verdict" && filter === "all";
+  const groups = grouped ? ORDER.map((v) => ({ v, items: list.filter((m) => m.verdict === v) })) : [];
+
+  // This week's deadlines for the go/check notices.
+  const week = useMemo(() => {
+    return nextBusinessDays(5, new Date(nowMs)).map((date) => ({
+      date,
+      items: matches.filter((m) => m.verdict !== "no" && sameKstDay(m.bid.closeAt, date)),
+    }));
+  }, [matches, nowMs]);
+  const weekItems = week.flatMap((d) => d.items.map((m) => ({ d: d.date, m })));
+
+  const showAllByDeadline = () => {
+    setFilter("all");
+    setMethod("all");
+    setQuery("");
+    setSort("due");
+    window.requestAnimationFrame(() => {
+      feedTitleRef.current?.scrollIntoView({ block: "start" });
+      feedTitleRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const renderList = (g: GroupKey, items: MatchResult[], level: 3 | 4, label: string) => {
+    const limit = limitOf(g);
+    const rest = items.length - limit;
+    return (
+      <>
+        <ul id={`feed-list-${g}`} className="card-list">
+          {items.slice(0, limit).map((m) => (
+            <li key={m.bid.id}>
+              <BidCard
+                match={m}
+                watched={watched.has(m.bid.id)}
+                onToggleWatch={toggleWatch}
+                companyName={profile.companyName}
+                headingLevel={level}
+              />
+            </li>
+          ))}
+        </ul>
+        {rest > 0 && (
+          <button type="button" className="btn btn--ghost more-btn" onClick={() => showMore(g)}>
+            <span className="sr-only">{label} </span>
+            {Math.min(rest, PAGE)}건 더 보기
+            <span className="more-btn__count num">남은 {rest}건</span>
+          </button>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <div className="today">
+      <header className="brief">
+        <div className="brief__text">
+          <p className="eyebrow">
+            {longToday(new Date(nowMs))} 브리핑 <ModeBadge />
+          </p>
+          <h1 className="brief__title">
+            참여가능 공고 <span className="brief__num">{counts.go}</span>건
+          </h1>
+          <p className="brief__lede">
+            진행 중인 SW 공고 {matches.length}건을 {profile.companyName || "우리 회사"} 프로필과 대조했습니다.
+            {goThisWeek > 0 && ` 참여가능 공고 중 ${goThisWeek}건은 7일 안에 마감됩니다.`} 오늘 새로 올라온 공고는 {newToday}건입니다.
+          </p>
+        </div>
+        <div className="brief__panel">
+          <dl
+            className="brief__stats"
+            style={{
+              gridTemplateColumns: ORDER.map((v) => `minmax(76px, ${Math.max(counts[v], 1)}fr)`).join(" "),
+            }}
+          >
+            {ORDER.map((v) => (
+              <div key={v} className={`stat stat--${v}`}>
+                <dt>{VERDICT_LABEL[v]}</dt>
+                <dd className="num">{counts[v]}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="brief__hidden">
+            막대 길이는 건수에 비례합니다.{hiddenCount > 0 && ` 제외 키워드로 숨긴 공고 ${hiddenCount}건은 세지 않았습니다.`}
+          </p>
+        </div>
+      </header>
+
+      <div className="today__grid">
+        <section className="feed" aria-labelledby="feed-title">
+          <div className="feed__head">
+            <h2 id="feed-title" className="section__title" ref={feedTitleRef} tabIndex={-1}>
+              공고 피드
+            </h2>
+            <div className="feed__search">
+              <label htmlFor="feed-q" className="sr-only">
+                공고명이나 기관으로 찾기
+              </label>
+              <Search aria-hidden="true" size={17} />
+              <input
+                ref={searchRef}
+                id="feed-q"
+                type="search"
+                className="input"
+                placeholder="공고명이나 기관으로 찾기"
+                autoComplete="off"
+                enterKeyHint="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <div className="feed__controls">
+              <SegmentedControl<Filter>
+                label="판정으로 거르기"
+                value={filter}
+                onChange={setFilter}
+                options={[
+                  { value: "all", label: "전체", count: matches.length },
+                  { value: "go", label: "참여가능", count: counts.go },
+                  { value: "check", label: "확인필요", count: counts.check },
+                  { value: "no", label: "참여불가", count: counts.no },
+                ]}
+              />
+              <div className="feed__selects">
+                <label className="select">
+                  <span className="sr-only">계약방법</span>
+                  <select id="filter-method" value={method} onChange={(e) => setMethod(e.target.value as Method)}>
+                    <option value="all">모든 계약방법</option>
+                    <option value="negotiation">협상에 의한 계약</option>
+                    <option value="qualification">적격심사</option>
+                    {(methods.has("other") || method === "other") && <option value="other">기타 계약방법</option>}
+                  </select>
+                  <ChevronDown aria-hidden="true" size={16} />
+                </label>
+                <label className="select">
+                  <span className="sr-only">정렬</span>
+                  <select id="filter-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+                    <option value="verdict">판정순</option>
+                    <option value="due">마감 임박순</option>
+                    <option value="fit">적합도순</option>
+                  </select>
+                  <ChevronDown aria-hidden="true" size={16} />
+                </label>
+              </div>
+            </div>
+            <p className="sr-only" aria-live="polite" aria-atomic="true">
+              {announce}
+            </p>
+          </div>
+
+          {list.length === 0 &&
+            (matches.length === 0 ? (
+              <div className="empty">
+                <p className="empty__title">진행 중인 공고가 없어요</p>
+                <p className="empty__text">
+                  {hiddenCount > 0
+                    ? `제외 키워드로 숨긴 공고 ${hiddenCount}건이 있어요. 회사 프로필에서 제외 키워드를 확인해 보세요.`
+                    : "새 공고가 수집되면 여기에 표시됩니다."}
+                </p>
+              </div>
+            ) : (
+              <div className="empty">
+                <p className="empty__title">조건에 맞는 공고가 없어요</p>
+                <p className="empty__text">
+                  {q ? "검색어를 줄이거나 판정, 계약방법 필터를 바꿔 보세요." : "판정이나 계약방법 필터를 바꿔 보세요."}
+                </p>
+                {q && (
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => {
+                      setQuery("");
+                      searchRef.current?.focus();
+                    }}
+                  >
+                    검색어 지우기
+                  </button>
+                )}
+              </div>
+            ))}
+
+          {grouped
+            ? groups.map(({ v, items }) =>
+                items.length === 0 ? null : v === "no" ? (
+                  <div key={v} className="group group--no">
+                    <h3 className="group__toggle-wrap">
+                      <button
+                        type="button"
+                        className="group__toggle"
+                        aria-expanded={showNo}
+                        aria-controls="group-no"
+                        onClick={() => setShowNo((s) => !s)}
+                      >
+                        <span className="group__label">참여불가 {items.length}건</span>
+                        <span className="group__hint">참가자격을 충족하지 못한 공고</span>
+                        <ChevronDown aria-hidden="true" size={18} className={showNo ? "is-flipped" : undefined} />
+                      </button>
+                    </h3>
+                    <div id="group-no" className="group__body" hidden={!showNo}>
+                      {renderList(v, items, 4, "참여불가 공고")}
+                    </div>
+                  </div>
+                ) : (
+                  <div key={v} className="group">
+                    <h3 className={`group__heading group__heading--${v}`}>
+                      {VERDICT_LABEL[v]} <span className="num">{items.length}</span>
+                    </h3>
+                    {renderList(v, items, 4, `${VERDICT_LABEL[v]} 공고`)}
+                  </div>
+                ),
+              )
+            : list.length > 0 && <div className="group">{renderList("flat", list, 3, "공고")}</div>}
+        </section>
+
+        <aside className="rail" aria-label="조기 경보와 일정">
+          <section className="rail__block" aria-labelledby="rail-pre">
+            <div className="rail__head">
+              <h2 id="rail-pre" className="rail__title">
+                <Radar aria-hidden="true" size={17} /> 사전규격 조기경보
+              </h2>
+              <Link href="/prespecs" className="link">
+                전체 보기
+              </Link>
+            </div>
+            <p className="rail__lede">본공고 전에 규격이 공개된 사업입니다. 의견 마감 전에 과업 범위를 확인하세요.</p>
+            {prespecs.length > 0 ? (
+              <ul className="rail__list">
+                {prespecs.map((p) => (
+                  <li key={p.id}>
+                    <PrespecItem p={p} compact />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="rail__empty">의견을 받는 사전규격이 지금은 없어요.</p>
+            )}
+          </section>
+
+          <section className="rail__block" aria-labelledby="rail-week">
+            <h2 id="rail-week" className="rail__title">
+              이번 주 마감
+            </h2>
+            <ol className="week">
+              {week.map(({ date, items }) => (
+                <li key={date.toISOString()} className={`week__day${items.length ? " has-items" : ""}`}>
+                  <span className="week__dow">{weekdayName(date)}</span>
+                  <span className="week__date num">{dayOfMonth(date)}</span>
+                  <span className="week__dots" aria-hidden="true">
+                    {items.slice(0, WEEK_DOTS_MAX).map((m) => (
+                      <i key={m.bid.id} className={`week__dot week__dot--${m.verdict}`} />
+                    ))}
+                    {items.length > WEEK_DOTS_MAX && <span className="week__plus">+</span>}
+                  </span>
+                  <span className="sr-only">마감 {items.length}건</span>
+                </li>
+              ))}
+            </ol>
+            {weekItems.length > 0 ? (
+              <ul className="week__list">
+                {weekItems.slice(0, WEEK_LIST_MAX).map(({ d, m }) => (
+                  <li key={m.bid.id}>
+                    <Link href={`/bids/${encodeURIComponent(m.bid.id)}`} className="week__item">
+                      <span className={`week__dot week__dot--${m.verdict}`} aria-hidden="true" />
+                      <span className="week__when num">{shortDate(d)}</span>
+                      <span className="week__name">
+                        <span className="sr-only">{VERDICT_LABEL[m.verdict]}, </span>
+                        {m.bid.title}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="rail__empty">이번 주에 마감하는 참여가능·확인필요 공고가 없어요.</p>
+            )}
+            {weekItems.length > WEEK_LIST_MAX && (
+              <p className="week__more">
+                외 {weekItems.length - WEEK_LIST_MAX}건.{" "}
+                <button type="button" className="link-btn" onClick={showAllByDeadline}>
+                  피드에서 마감 임박순으로 보기
+                </button>
+              </p>
+            )}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}

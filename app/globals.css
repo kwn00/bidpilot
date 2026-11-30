@@ -2714,6 +2714,195 @@ select.input {
   }
 }
 
+/* ---------- live data (Next.js app) ----------
+   Pieces the artifact did not need: live-data badge, feed search and paging,
+   attachment status notes, attachment links, sign-in and account lines. */
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--go) 45%, var(--line));
+  background: var(--go-soft);
+  color: var(--go);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.live-badge__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.feed__search {
+  position: relative;
+}
+.feed__search > svg {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.feed__search .input {
+  padding-left: 40px;
+}
+.feed__head .section__title:focus {
+  outline: none;
+}
+.group__body {
+  display: grid;
+  gap: 12px;
+}
+.more-btn {
+  justify-self: center;
+  min-width: min(100%, 260px);
+}
+.more-btn__count {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.rail__empty {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+.week__plus {
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 7px;
+  color: var(--ink-3);
+}
+.week__more {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.link-btn {
+  display: inline;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.link-btn:hover {
+  text-decoration-thickness: 2px;
+}
+.callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--r-lg);
+  border: 1px solid color-mix(in srgb, var(--check) 30%, transparent);
+  background: var(--check-soft);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
+}
+.callout > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--check);
+}
+.empty--inline {
+  padding: 28px 20px;
+  background: var(--surface);
+}
+.attach-list {
+  display: grid;
+  gap: 2px;
+}
+.attach-list__link {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 6px;
+  margin-inline: -6px;
+  border-radius: 8px;
+  color: var(--accent-ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.attach-list__link:hover {
+  background: var(--surface-2);
+}
+.attach-list__link > svg {
+  flex: none;
+  margin-top: 3px;
+}
+.prespec__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sidebar__foot {
+  margin-top: auto;
+  display: grid;
+  gap: 10px;
+}
+.sidebar__foot .sidebar__company {
+  margin-top: 0;
+}
+.signin-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.signin-hint > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent-ink);
+}
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.account__email {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account__out {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.account__out:hover {
+  border-color: var(--line-input);
+  color: var(--ink);
+}
+.crash__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 /* ---------- responsive ---------- */
 
 /* Laptop and tablet: the sidebar becomes a labeled icon rail. */
@@ -2765,6 +2954,9 @@ select.input {
     padding: 8px;
     border: 0;
     background: transparent;
+  }
+  .sidebar__extra {
+    display: none;
   }
 }
 
@@ -3055,7 +3247,10 @@ select.input {
   }
   .seg__btn,
   .btn--sm,
-  .back-link {
+  .back-link,
+  .account__out,
+  .attach-list__link,
+  .week__item {
     min-height: 44px;
   }
   input[type="range"] {

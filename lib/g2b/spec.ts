@@ -1,0 +1,247 @@
+// 공공데이터포털 조달청 OpenAPI facts, in one place.
+//
+// data.go.kr cannot be reached from the environment this was written in, so
+// every fact below cites where it came from. Anything marked
+// `// UNVERIFIED` is a best reading of secondary sources: check it against
+// the first live run (collection_runs.error and the logged resultMsg) and the
+// official 활용가이드, then correct it here. Nothing else in lib/g2b hardcodes
+// an endpoint, operation or field name.
+//
+// Sources
+// [S1] npm @opendata-kr/narajangteo-bid-mcp@0.6.0 (published 2026-07-14),
+//      dist/index.js: base URL, operation names, inqryDiv=2 lookups, list and
+//      eligibility field names.
+// [S2] npm @opendata-kr/core@0.5.0 (2026-07-21), dist/client.js, errors.js,
+//      params.js: JSON envelope, items shape variants, XML gateway errors,
+//      inqryBgnDt/inqryEndDt as YYYYMMDDHHMM, codes 00/03/30.
+// [S3] npm @opendata-kr/narajangteo-prespec-mcp@0.3.0, dist/index.js:
+//      사전규격 base URL, operations, inqryDiv 1/2/3, field names.
+// [S4] Web search 2026-11-30 quoting data.go.kr 15129394 / 15058815 notices:
+//      "(26.11.10) ... 조회기간 조정 ... 입찰공고정보 (기존) 1개월 (변경) 7일".
+// [S5] Web search 2026-11-30 summarising developer repos and PRs written
+//      after the change (kmsrepo/g2b-bid-mcp, JinhyeokKo/bid-mcp and others):
+//      활용가이드 v1.3 (2026-11-10) moved to BidPublicInfoService02 with an
+//      `02` suffix on operation names; calling the old address with a key
+//      approved for 02 returns code 30; the old URL is said to stop 90 days
+//      after the 2026-11-03 notice; "07 입력범위값 초과" past 7 days
+//      (11/01 00:00 ~ 11/07 23:59 accepted, ~ 11/08 00:00 rejected);
+//      attachments split into getBidPblancListInfoAtchFileInfo02;
+//      numOfRows 999 reported to work.
+// [S6] data.go.kr common gateway error table (web search 2026-11-30):
+//      10, 12, 20, 22, 23, 30, 31 ...
+// [M]  Field names remembered from the pre-2025 BidPublicInfoService04 용역
+//      response. Likely unchanged, not checked against the current service.
+// [T]  The task brief for this collector (owner's notes).
+
+// ---- services ---------------------------------------------------------------
+
+/** One deployable address of a service. `suffix` is appended to every operation name. */
+export interface ServiceVariant {
+  id: string;
+  baseUrl: string;
+  suffix: string;
+}
+
+/**
+ * A data.go.kr service with its addresses in order of preference. The client
+ * tries the first; on "no such service" (code 12, HTTP 404) or "key not
+ * registered / approved for this service" (code 30, 20) it tries the next one
+ * and keeps whichever answered for the rest of the process. After that, an
+ * operation missing on the kept address (12, 404) is tried on the others.
+ */
+export interface ServiceSpec {
+  name: string;
+  /** data.go.kr dataset id, for the 활용신청 hint in error messages. */
+  datasetId: string;
+  variants: readonly ServiceVariant[];
+}
+
+/** 조달청_나라장터 입찰공고정보서비스 (data.go.kr 15129394). */
+export const BID_SERVICE: ServiceSpec = {
+  name: "입찰공고정보서비스",
+  datasetId: "15129394",
+  variants: [
+    // [S5] 활용가이드 v1.3 (2026-11-10). UNVERIFIED: secondary sources only.
+    { id: "v1.3", baseUrl: "https://apis.data.go.kr/1230000/ad/BidPublicInfoService02", suffix: "02" },
+    // [S1][T] Post-차세대 (2025) address; said to stop ~90 days after 2026-11-03 [S5].
+    { id: "2025", baseUrl: "https://apis.data.go.kr/1230000/ad/BidPublicInfoService", suffix: "" },
+  ],
+};
+
+/** 조달청_나라장터 사전규격정보서비스. */
+export const PRESPEC_SERVICE: ServiceSpec = {
+  name: "사전규격정보서비스",
+  datasetId: "15129437", // [S3] web search result for the catalog page. UNVERIFIED
+  variants: [
+    // [S3]. [S5] reports the 02 rename did not touch this service. UNVERIFIED
+    { id: "2025", baseUrl: "https://apis.data.go.kr/1230000/ao/HrcspSsstndrdInfoService", suffix: "" },
+  ],
+};
+
+// ---- operations (names without the variant suffix) ----------------------------
+
+export const OPS = {
+  /** 입찰공고목록 정보에 대한 용역조회 [S1][T] */
+  bidListServc: "getBidPblancListInfoServc",
+  /** 면허제한정보 (all 업무구분 together) [S1] */
+  bidLicenseLimit: "getBidPblancListInfoLicenseLimit",
+  /** 참가가능지역정보 (all 업무구분 together) [S1] */
+  bidRegion: "getBidPblancListInfoPrtcptPsblRgn",
+  /** 첨부파일 정보, split out of the list in v1.3 [S5]. Only called on the v1.3 address. UNVERIFIED */
+  bidAttachments: "getBidPblancListInfoAtchFileInfo",
+  /** 용역 사전규격 목록 [S3] */
+  prespecListServc: "getPublicPrcureThngInfoServc",
+} as const;
+
+/** Variants that have the attachments operation at all. */
+export const ATTACHMENT_OP_VARIANTS: readonly string[] = ["v1.3"];
+
+// ---- request parameters ---------------------------------------------------------
+
+/** 조회구분 [S1][S3][T]. */
+export const INQRY_DIV = {
+  /** 등록일시 (bids: 공고게시일시) */
+  registered: "1",
+  /** 입찰공고번호 / 사전규격등록번호 */
+  byNumber: "2",
+  /** 변경일시 */
+  changed: "3",
+} as const;
+
+/**
+ * Range-query support of the eligibility and attachment operations.
+ * [S1] uses inqryDiv=2 (by number) for both; inqryDiv=1 with a date range is
+ * the documented pattern of the other operations. UNVERIFIED: if a range call
+ * is rejected (resultCode 08/10/11), the collector falls back to
+ * per-notice lookups within PER_NOTICE_LOOKUP_CAP.
+ */
+export const RANGE_INQRY_DIV = INQRY_DIV.registered;
+
+/**
+ * Largest calendar-day difference between inqryBgnDt and inqryEndDt.
+ * [S4] 7 days since 2026-11-10; [S5] boundary: begin day + 6 at 23:59 is the
+ * last accepted end. Applied to 사전규격 too, to be safe (its own limit may be
+ * a month).
+ */
+export const MAX_SPAN_DAYS = 6;
+
+/** Rows per page. [S5] reports 999 accepted. UNVERIFIED: the client drops to SAFE_PAGE_SIZE if 999 is rejected. */
+export const PAGE_SIZE = 999;
+/** [S1][S3] use 100 as their documented maximum. */
+export const SAFE_PAGE_SIZE = 100;
+
+/** Requests per operation per day on a development account. [T] UNVERIFIED */
+export const DAILY_LIMIT_PER_OPERATION = 1000;
+
+/** Per-notice fallback lookups allowed per operation per run (keeps the daily budget predictable). */
+export const PER_NOTICE_LOOKUP_CAP = 40;
+
+// ---- result codes ------------------------------------------------------------------
+
+/**
+ * header.resultCode (JSON) or cmmMsgHeader.returnReasonCode (XML gateway
+ * errors). [S2] 00, 03, 30; [S5] 07; [S6] 10, 12, 20, 22, 23, 30, 31;
+ * the rest follow the usual data.go.kr table. UNVERIFIED where not cited.
+ */
+export const RESULT_CODES = {
+  ok: ["00", "0"],
+  noData: ["03"],
+  /** 입력범위값 초과 (e.g. window too long, numOfRows too large) [S5] */
+  range: ["07"],
+  /** 일일 트래픽 초과 [S6] */
+  quota: ["22"],
+  /** 초당 요청 초과: retry after a pause [S6] */
+  throttle: ["23"],
+  /** 등록되지 않은 서비스키(30), 기한 만료(31), 접근 거부(20), 일시 중지(21), 미등록 IP(32) [S2][S6] */
+  key: ["20", "21", "30", "31", "32", "33"],
+  /** 서비스 없음 또는 폐기(12) [S6] */
+  noService: ["12"],
+  /** 날짜 형식(06), 필수값(08), 잘못된 파라미터(10), 필수 파라미터 없음(11) */
+  param: ["06", "08", "10", "11"],
+  /** 어플리케이션(01), DB(02), 서비스 시간 초과(05): transient, retried */
+  server: ["01", "02", "05"],
+} as const;
+
+// ---- response fields ------------------------------------------------------------------
+
+/** 입찰공고 목록 (용역) item fields. */
+export const BID_FIELDS = {
+  no: "bidNtceNo", // [S1]
+  ord: "bidNtceOrd", // [S1]
+  title: "bidNtceNm", // [S1]
+  agency: "ntceInsttNm", // [S1] 공고기관
+  demandAgency: "dminsttNm", // [S1] 수요기관
+  contractMethod: "cntrctCnclsMthdNm", // [S1] 계약체결방법
+  awardMethod: "sucsfbidMthdNm", // [M][T] 낙찰방법 UNVERIFIED
+  estPrice: "presmptPrce", // [S1] 추정가격
+  budget: "asignBdgtAmt", // [M][T] 배정예산 UNVERIFIED
+  lowerRate: "sucsfbidLwltRate", // [M][T] 낙찰하한율 UNVERIFIED
+  postedAt: "bidNtceDt", // [S1] 공고일시
+  closeAt: "bidClseDt", // [S1] 입찰마감일시
+  openAt: "opengDt", // [S1] 개찰일시
+  noticeKind: "ntceKindNm", // [M][T] 등록공고 / 변경공고 / 취소공고 ... UNVERIFIED
+  changedAt: "chgDt", // [M][T] 변경일시 UNVERIFIED
+  changeReason: "chgNtceRsn", // [M][T] 변경공고사유 UNVERIFIED
+  detailUrl: "bidNtceDtlUrl", // [S1]
+  noticeUrl: "bidNtceUrl", // [M] fallback UNVERIFIED
+  workType: "srvceDivNm", // [M] 용역구분명 (일반용역/기술용역) UNVERIFIED
+  infoBiz: "infoBizYn", // [M][T] 정보화사업여부 UNVERIFIED
+  swBiz: "swBizObjYn", // [S3] on 사전규격; assumed to exist on some notices too. UNVERIFIED
+  prespecNo: "bfSpecRgstNo", // [M] 사전규격등록번호 UNVERIFIED
+  regionLimitName: "prtcptLmtRgnNm", // [S1] 참가제한지역 (also a search param)
+  /** ntceSpecDocUrl1..10 / ntceSpecFileNm1..10 [S1] */
+  specDocUrlPrefix: "ntceSpecDocUrl",
+  specFileNamePrefix: "ntceSpecFileNm",
+  specDocCount: 10,
+} as const;
+
+/** 면허제한정보 row fields. */
+export const LICENSE_FIELDS = {
+  no: "bidNtceNo", // [S1]
+  ord: "bidNtceOrd", // [S1]
+  /** e.g. "소프트웨어사업자(컴퓨터관련서비스사업)/1468" — name and 4-digit 업종코드. Format UNVERIFIED [M] */
+  name: "lcnsLmtNm", // [S1]
+  /** 허용업종목록: other 업종 also accepted, same "name/code" items. Format UNVERIFIED */
+  permitted: "permsnIndstrytyList", // [S1]
+  /** 제한그룹번호: rows in different groups are alternatives (OR). UNVERIFIED [M] */
+  group: "lmtGrpNo",
+} as const;
+
+/** 참가가능지역정보 row fields. */
+export const REGION_FIELDS = {
+  no: "bidNtceNo", // [S1]
+  ord: "bidNtceOrd", // [S1]
+  /** e.g. "서울특별시", "경기도 수원시" (시·군 level possible) */
+  name: "prtcptPsblRgnNm", // [S1]
+} as const;
+
+/** 첨부파일 정보 row fields (v1.3). Candidates in order; all UNVERIFIED [S1][S5]. */
+export const ATTACHMENT_FIELDS = {
+  no: "bidNtceNo",
+  ord: "bidNtceOrd",
+  name: ["atchFileNm", "fileNm", "ntceSpecFileNm"],
+  url: ["atchFileUrl", "fileUrl", "ntceSpecDocUrl"],
+} as const;
+
+/** 사전규격 (용역) item fields [S3]. */
+export const PRESPEC_FIELDS = {
+  no: "bfSpecRgstNo",
+  /** 품명 (용역은 사업명) */
+  title: "prdctClsfcNoNm",
+  budget: "asignBdgtAmt",
+  agency: "orderInsttNm",
+  demandAgency: "rlDminsttNm",
+  postedAt: "rgstDt",
+  receivedAt: "rcptDt",
+  changedAt: "chgDt",
+  opinionCloseAt: "opninRgstClseDt",
+  /** 관련 입찰공고번호 목록, comma separated. Format UNVERIFIED */
+  bidNoList: "bidNtceNoList",
+  swBiz: "swBizObjYn",
+  /** specDocFileUrl1..5 [M]. UNVERIFIED */
+  specDocUrlPrefix: "specDocFileUrl",
+  specDocCount: 5,
+} as const;
+
+/** 소프트웨어사업자(컴퓨터관련서비스사업) 업종코드. [T] and the demo data. */
+export const SW_LICENSE_CODE = "1468";

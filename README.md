@@ -10,6 +10,8 @@ Next.js(App Router) 앱을 Vercel에 배포하고, Supabase(Postgres + Auth)에 
 
 > 환경 변수가 없거나 Supabase에 공고가 아직 없으면 **가상의 데모 데이터**로 동작합니다. 데모 화면의 공고, 기관, 업체는 모두 가상입니다.
 
+**실데이터로 전환하려면 [`docs/SETUP.md`](docs/SETUP.md)의 순서를 따르세요.** 데이터베이스 마이그레이션, 로그인 주소, 첫 수집 실행, 결과 확인, 첫 실행 후 확인할 API 정보가 있습니다.
+
 ## 실행
 
 Node.js 22가 필요합니다.
@@ -27,12 +29,12 @@ npm run dev
 | `npm run dev` | 개발 서버 |
 | `npm run build` / `npm start` | 프로덕션 빌드와 실행 |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest 단위 테스트(판정 엔진, 가격 계산, 날짜, 매퍼) |
-| `npm run collect:once` | 수집 작업을 한 번 실행(`scripts/collect-once.ts`) |
+| `npm test` | Vitest 단위 테스트(판정 엔진, 수집기, 첨부 추출, 로그인·저장, 화면) |
+| `npm run collect:once` | 수집 작업을 내 PC에서 한 번 실행(`scripts/collect-once.ts`, `--dry-run`, `--hours N`). 키는 `.env.local`에서 읽음(`.env.example` 참고) |
 
 ## 환경 변수
 
-값은 Vercel 프로젝트 설정에만 두고 저장소에는 넣지 않습니다. 하나도 없어도 앱은 빌드되고 데모 모드로 실행됩니다.
+값은 Vercel 프로젝트 설정에만 두고 저장소에는 넣지 않습니다. 하나도 없어도 앱은 빌드되고 데모 모드로 실행됩니다. 개발과 테스트에도 키 값은 필요 없습니다.
 
 | 이름 | 범위 | 용도 |
 | --- | --- | --- |
@@ -42,22 +44,39 @@ npm run dev
 | `DATA_GO_KR_SERVICE_KEY` | 서버 전용 | 공공데이터포털 서비스키(Decoding 키) |
 | `ANTHROPIC_API_KEY` | 서버 전용 | 첨부 문서 자격요건 추출, 초안 다듬기 |
 
-데이터베이스 스키마는 `supabase/migrations/`에 있습니다.
+선택 변수 `BIDPILOT_AI_DAILY_LIMIT`, `BIDPILOT_WRITE_MODEL`, `BIDPILOT_EXTRACT_MODEL`, `BIDPILOT_ATTACHMENT_HOSTS`는 [`docs/SETUP.md`](docs/SETUP.md) 3장에 있습니다. 정기 작업은 Vercel Schedules의 비공개 함수로 실행되므로 `CRON_SECRET`은 쓰지 않습니다.
+
+데이터베이스 스키마는 `supabase/migrations/`에 있고, 번호 순서대로 적용합니다.
+
+## 정기 작업
+
+`vercel.json`의 `schedules`에 정의되어 있고, 프로덕션 배포에서만 자동으로 실행됩니다(한국 시간).
+
+| 일정 | 시각 | 라우트 | 내용 |
+| --- | --- | --- | --- |
+| `g2b-collect` | 07:10, 12:10, 17:10, 21:10 | `app/api/jobs/collect` | 최근 48시간의 용역 입찰공고(등록·변경)와 사전규격을 모아 SW 공고만 저장 |
+| `g2b-extract` | 07:40, 12:40, 17:40, 21:40 | `app/api/jobs/extract` | 마감 전 공고의 첨부(PDF, HWPX, HWP)를 읽어 참가자격을 Claude로 구조화 |
+
+실행 기록은 Supabase `collection_runs` 테이블과 Vercel 대시보드의 Schedules에서 봅니다.
 
 ## 구조
 
 | 경로 | 내용 |
 | --- | --- |
-| `app/` | 페이지(오늘 공고, 공고 상세, 사전규격, 관심 공고, 회사 프로필), 로그인, 작업용 API 라우트 |
-| `components/` | 화면 컴포넌트(카드, 차트, 가격 도구, 품의서, 초안 패널) |
+| `app/` | 페이지(오늘 공고, 공고 상세, 사전규격, 관심 공고, 회사 프로필), 로그인(`login/`, `auth/`), 정기 작업(`api/jobs/`)과 Claude 초안(`api/ai/`) 라우트 |
+| `proxy.ts` | 로그인 세션 갱신(Next.js 16 proxy). 리디렉션은 하지 않음 |
+| `components/` | 화면 컴포넌트(앱 셸, 카드, 차트, 가격 도구, 품의서, 초안 패널, 작업 공간 상태) |
 | `lib/domain/` | 판정 엔진(`match.ts`), 가격 계산(`pricing.ts`), 포맷과 한국 시간 날짜(`format.ts`), 도메인 타입. 입출력 없는 순수 코드 |
 | `lib/demo/` | 가상 데모 공고·사전규격·회사 프로필. 날짜는 오늘 기준 영업일로 계산 |
-| `lib/data/` | 화면이 읽는 `DataSource` 인터페이스, 데모/Supabase 구현 선택(`getDataSource`), 서버 액션 |
+| `lib/data/` | 화면이 읽는 `DataSource` 인터페이스, 데모/Supabase 구현 선택(`getDataSource`), 서버 액션(프로필 저장, 관심 공고) |
 | `lib/db/` | DB 행 타입과 행 ↔ 도메인 변환(jsonb 검증 포함) |
 | `lib/supabase/` | Supabase 클라이언트(서버, 브라우저, 관리자) |
-| `lib/g2b/` | 나라장터 OpenAPI 클라이언트와 수집기 |
-| `lib/extract/` | 첨부 문서(PDF, HWPX, HWP) 읽기와 자격요건 추출 |
+| `lib/g2b/` | 나라장터 OpenAPI 클라이언트와 수집기. API 주소와 필드 이름은 모두 `spec.ts`에 있음 |
+| `lib/extract/` | 첨부 문서(PDF, HWPX, HWP) 내려받기·읽기와 자격요건 추출 |
+| `lib/ai/` | Claude 초안·품의서 라우트의 공통 처리, 프롬프트, 사용자별 하루 한도 |
+| `lib/jobs/` | 정기 작업 라우트 공통 래퍼(`handleSchedule`) |
 | `supabase/migrations/` | Postgres 스키마와 행 수준 보안 정책 |
+| `docs/` | 실데이터 전환 설정(`SETUP.md`), 로그인 설정(`AUTH.md`), 아키텍처(`ARCHITECTURE.md`) |
 | `prototype/` | 이전 Vite 프로토타입(claude.ai 아티팩트). 디자인과 문구의 기준 |
 
 ## 프로토타입 아티팩트 빌드

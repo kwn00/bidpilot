@@ -1,0 +1,340 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
+  ExternalLink,
+  FilePenLine,
+  FileSearch,
+  FileSignature,
+  FileText,
+  Quote,
+  Zap,
+} from "lucide-react";
+import type { Bid } from "@/lib/domain/types";
+import { STATUS_LABEL, matchBid } from "@/lib/domain/match";
+import { businessDayNumber, daysUntil, formatWon, fullDateTime, kstDayStart, mean, shortDate, timeOfDay } from "@/lib/domain/format";
+import { DEFAULT_LOWER_RATE, assumedBasePrice } from "@/lib/domain/pricing";
+import { DDay, Section, StatusIcon, VerdictChip, VerdictStamp } from "./primitives";
+import { BiddersBars, TechScoreChart } from "./charts";
+import { DEFAULT_RATIO, NegotiationSimulator, QualificationCalculator } from "./PriceTools";
+import { DraftPanel } from "./DraftPanel";
+import { ApprovalMemo } from "./ApprovalMemo";
+import { ModeBadge, useAppInfo } from "./app-context";
+import { useWorkspace } from "./workspace";
+import { G2B_HOME, methodLabel, money, requirementsNote, safeHref } from "./labels";
+
+interface TimelineItem {
+  label: string;
+  date: string;
+  /** Show the KST time next to the date. */
+  withTime?: boolean;
+  note?: string;
+}
+
+export function BidDetail({ bid, prespecNo }: { bid: Bid; prespecNo?: string }) {
+  const { mode } = useAppInfo();
+  const { profile, isWatched, toggleWatch } = useWorkspace();
+  const [memoOpen, setMemoOpen] = useState(false);
+  const match = useMemo(() => matchBid(bid, profile), [bid, profile]);
+  const { verdict, checks } = match;
+  const watched = isWatched(bid.id);
+  const live = mode === "live" && bid.source === "live";
+
+  const c = bid.competition;
+  const inc = c.incumbent;
+  const isIncumbent = Boolean(inc && profile.companyName && inc.name === profile.companyName);
+  const bidders = c.pastBidders ?? [];
+  const hasCompetition = Boolean(inc || bidders.length || c.techScores?.length || c.assessRates?.length);
+  const counts = {
+    pass: checks.filter((x) => x.status === "pass").length,
+    unknown: checks.filter((x) => x.status === "unknown").length,
+    fail: checks.filter((x) => x.status === "fail").length,
+  };
+  const reqNote = requirementsNote(bid.requirementsStatus);
+  const regionReq = bid.requirements.find((q) => q.rule.type === "region");
+  const regionText =
+    regionReq && regionReq.rule.type === "region"
+      ? regionReq.rule.allowed === "nationwide"
+        ? "전국"
+        : regionReq.rule.allowed.join(", ")
+      : "공고에서 확인";
+
+  const base = bid.method === "qualification" ? assumedBasePrice(bid) : null;
+  const priceTool =
+    bid.method === "negotiation" ? "negotiation" : bid.method === "qualification" && base ? "qualification" : null;
+  const ratio = bid.ratio ?? DEFAULT_RATIO;
+
+  const noticeHref = (live && safeHref(bid.noticeUrl)) || G2B_HOME;
+  const attachments = bid.attachments
+    .map((a) => ({ name: a.name, href: safeHref(a.url) }))
+    .filter((a): a is { name: string; href: string } => a.href !== null);
+
+  const timeline: TimelineItem[] = [
+    { label: "공고 게시", date: bid.postedAt },
+    ...(bid.amended ? [{ label: "정정공고", date: bid.amended.at, note: bid.amended.reason }] : []),
+    ...(bid.questionAt ? [{ label: "질의 마감", date: bid.questionAt, withTime: true }] : []),
+    { label: bid.method === "negotiation" ? "제안서·입찰 마감" : "입찰 마감", date: bid.closeAt, withTime: true },
+    { label: "개찰", date: bid.openAt, withTime: true },
+    ...(bid.method === "negotiation"
+      ? [{ label: "제안서 평가·협상", date: kstDayStart(businessDayNumber(3, new Date(bid.openAt))).toISOString(), note: "예상" }]
+      : []),
+  ];
+
+  return (
+    <div className="detail">
+      <Link href="/" className="back-link">
+        <ArrowLeft aria-hidden="true" size={16} /> 오늘 공고로
+      </Link>
+
+      <header className="detail__head">
+        <div className="detail__chips">
+          <VerdictChip verdict={verdict} />
+          <span className="tag">{methodLabel(bid)}</span>
+          {bid.workType && <span className="tag">{bid.workType}</span>}
+          {bid.urgent && (
+            <span className="tag tag--hot">
+              <Zap aria-hidden="true" size={12} /> 긴급공고
+            </span>
+          )}
+          {bid.amended && (
+            <span className="tag">
+              <FilePenLine aria-hidden="true" size={12} /> {Number(bid.ord) > 0 ? `정정 ${Number(bid.ord)}차` : "정정"}
+            </span>
+          )}
+          <ModeBadge />
+        </div>
+        <h1 className="detail__title">{bid.title}</h1>
+        <p className="detail__sub">
+          <span>{bid.agency}</span>
+          {bid.demandAgency && bid.demandAgency !== bid.agency && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>수요기관 {bid.demandAgency}</span>
+            </>
+          )}
+          <span aria-hidden="true">·</span>
+          <span className="mono">
+            {bid.no}-{bid.ord}
+          </span>
+        </p>
+        {bid.summary && <p className="detail__summary">{bid.summary}</p>}
+        <VerdictStamp verdict={verdict} />
+      </header>
+
+      <div className="detail__grid">
+        <section className="summary-card" aria-label="요약과 작업">
+          <dl className="kv">
+            <div>
+              <dt>추정가격</dt>
+              <dd className="num">{money(bid.estPrice)}</dd>
+            </div>
+            {bid.basePrice !== undefined && (
+              <div>
+                <dt>기초금액</dt>
+                <dd className="num">{formatWon(bid.basePrice)}</dd>
+              </div>
+            )}
+            <div>
+              <dt>입찰 마감</dt>
+              <dd className="num">
+                {fullDateTime(bid.closeAt)} <DDay date={bid.closeAt} />
+              </dd>
+            </div>
+            <div>
+              <dt>지역</dt>
+              <dd>{regionText}</dd>
+            </div>
+          </dl>
+          <div className="summary-card__actions">
+            <button type="button" className="btn btn--accent" onClick={() => setMemoOpen(true)}>
+              <FileSignature aria-hidden="true" size={17} /> 참여 품의서 만들기
+            </button>
+            <button type="button" className="btn btn--ghost" aria-pressed={watched} onClick={() => toggleWatch(bid.id)}>
+              {watched ? <BookmarkCheck aria-hidden="true" size={17} /> : <Bookmark aria-hidden="true" size={17} />}
+              관심 공고
+            </button>
+            <a className="btn btn--ghost" href={noticeHref} target="_blank" rel="noopener noreferrer">
+              <ExternalLink aria-hidden="true" size={16} /> {live && bid.noticeUrl ? "공고 원문 열기" : "나라장터 열기"}
+              <span className="sr-only">(새 창)</span>
+            </a>
+          </div>
+          <p className="summary-card__fine">
+            {live
+              ? "판정은 수집한 공고 데이터와 첨부 문서 분석 결과로 계산했습니다. 원문과 다를 수 있으니 투찰 전에 확인하세요."
+              : "가상 공고라 나라장터에는 원문이 없습니다. 실데이터 연결 후에는 공고 원문으로 바로 이동합니다."}
+          </p>
+        </section>
+
+        <div className="detail__main">
+          <Section
+            title="판정 근거"
+            eyebrow={`${checks.length}개 항목 · 충족 ${counts.pass} · 확인필요 ${counts.unknown} · 미충족 ${counts.fail}`}
+          >
+            {reqNote && (
+              <p className="callout">
+                <FileSearch aria-hidden="true" size={16} />
+                <span>{reqNote}</span>
+              </p>
+            )}
+            <ol className="checks">
+              {checks.map((x) => (
+                <li key={x.requirement.id} className={`check check--${x.status}`}>
+                  <StatusIcon status={x.status} decorative />
+                  <div className="check__body">
+                    <p className="check__title">
+                      {x.requirement.title}
+                      <span className={`check__status check__status--${x.status}`}>{STATUS_LABEL[x.status]}</span>
+                    </p>
+                    <p className="check__note">{x.note}</p>
+                    <blockquote className="check__quote">
+                      <Quote aria-hidden="true" size={14} />
+                      <p>{x.requirement.source.quote}</p>
+                      <footer>
+                        <span className={`src src--${x.requirement.source.kind}`}>
+                          {x.requirement.source.kind === "api" ? "공고 데이터" : "첨부 문서"}
+                        </span>
+                        {x.requirement.source.label}
+                      </footer>
+                    </blockquote>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Section>
+
+          <Section title="경쟁 환경" eyebrow="같은 기관의 유사 공고 기준">
+            {hasCompetition ? (
+              <>
+                <div className="compete">
+                  <div className={`incumbent${isIncumbent ? " is-us" : ""}`}>
+                    <p className="incumbent__label">현 수행사</p>
+                    {inc ? (
+                      <>
+                        <p className="incumbent__name">
+                          {inc.name}
+                          {isIncumbent && <span className="tag tag--accent">우리 회사</span>}
+                        </p>
+                        <p className="incumbent__meta num">
+                          {inc.period} · {formatWon(inc.amount)} · {inc.years}년 연속
+                        </p>
+                      </>
+                    ) : (
+                      <p className="incumbent__name incumbent__name--muted">신규 사업 또는 정보 없음</p>
+                    )}
+                  </div>
+                  <div className="compete__bidders">
+                    {bidders.length > 0 ? (
+                      <>
+                        <p className="incumbent__label">참가업체 수(최근 {bidders.length}건)</p>
+                        <BiddersBars counts={bidders} />
+                        <p className="compete__avg num">평균 {mean(bidders).toFixed(1)}개사</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="incumbent__label">참가업체 수</p>
+                        <p className="incumbent__name incumbent__name--muted">수집 전</p>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {bid.method === "negotiation" && c.techScores && c.techScores.length > 0 && (
+                  <TechScoreChart scores={c.techScores} maxTech={ratio.tech} pricePoints={ratio.price} />
+                )}
+              </>
+            ) : (
+              <div className="empty empty--inline">
+                <p className="empty__title">경쟁 데이터 수집 전</p>
+                <p className="empty__text">같은 기관의 개찰 결과가 쌓이면 현 수행사와 참가업체 수, 기술점수 분포를 보여 드려요.</p>
+              </div>
+            )}
+          </Section>
+
+          {priceTool === "negotiation" && (
+            <Section
+              title="가격점수 시뮬레이터"
+              eyebrow={bid.ratio ? `기술 ${bid.ratio.tech} : 가격 ${bid.ratio.price}` : "배점 확인 전 · 기술 90 : 가격 10 가정"}
+            >
+              <NegotiationSimulator bid={bid} />
+            </Section>
+          )}
+          {priceTool === "qualification" && base && (
+            <Section title="투찰 구간 계산기" eyebrow="적격심사 · 낙찰하한가 기준">
+              <QualificationCalculator bid={bid} base={base} rate={bid.lowerRate ?? DEFAULT_LOWER_RATE} />
+            </Section>
+          )}
+
+          <Section title={bid.method === "negotiation" ? "제안서 초안" : "준비 목록"} eyebrow="초안은 시작점입니다">
+            <DraftPanel match={match} profile={profile} />
+          </Section>
+        </div>
+
+        <aside className="detail__side" aria-label="일정과 과업 범위">
+          <div className="timeline-card">
+            <h2 className="rail__title">일정</h2>
+            <ol className="timeline">
+              {timeline.map((t) => {
+                const d = daysUntil(t.date);
+                return (
+                  <li key={t.label} className={`timeline__item${d < 0 ? " is-past" : ""}${d === 0 ? " is-today" : ""}`}>
+                    <span className="timeline__dot" aria-hidden="true" />
+                    <span className="timeline__label">{t.label}</span>
+                    <span className="timeline__date num">
+                      {shortDate(t.date)}
+                      {t.withTime && ` ${timeOfDay(t.date)}`}
+                      {t.note ? ` · ${t.note}` : ""}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+
+          <div className="scope-card">
+            <h2 className="rail__title">과업 범위</h2>
+            {bid.scope.length > 0 ? (
+              <ul className="scope">
+                {bid.scope.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="scope__note">
+                {bid.requirementsStatus === "extracted"
+                  ? "공고에 과업 범위가 따로 정리되어 있지 않아요. 제안요청서를 확인하세요."
+                  : "첨부 문서를 분석하면 과업 범위를 정리해 보여 드려요."}
+              </p>
+            )}
+            {prespecNo && (
+              <p className="scope__note">
+                사전규격 <span className="mono">{prespecNo}</span>에서 전환된 공고입니다.
+              </p>
+            )}
+          </div>
+
+          {attachments.length > 0 && (
+            <div className="scope-card">
+              <h2 className="rail__title">첨부 문서</h2>
+              <ul className="attach-list">
+                {attachments.map((a) => (
+                  <li key={a.href}>
+                    <a className="attach-list__link" href={a.href} target="_blank" rel="noopener noreferrer">
+                      <FileText aria-hidden="true" size={15} />
+                      <span>{a.name || "첨부 문서"}</span>
+                      <span className="sr-only">(새 창)</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      <ApprovalMemo open={memoOpen} onClose={() => setMemoOpen(false)} match={match} profile={profile} />
+    </div>
+  );
+}

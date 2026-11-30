@@ -38,10 +38,6 @@ export function formatWonExact(won: number | null | undefined): string {
   return `${Math.round(won).toLocaleString("ko-KR")}원`;
 }
 
-export function formatPct(v: number, digits = 3): string {
-  return `${v.toFixed(digits)}%`;
-}
-
 // ---- KST calendar -----------------------------------------------------------
 
 /** Days since 1970-01-01 on the KST calendar. Two instants share a KST day iff equal. */

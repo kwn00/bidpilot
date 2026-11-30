@@ -1,67 +1,71 @@
 import type { Metadata } from "next";
 import { getDataSource } from "@/lib/data";
-import { daysUntil, formatWon, shortDate } from "@/lib/domain/format";
+import { ModeBadge } from "@/components/app-context";
+import { PrespecItem } from "@/components/PrespecItem";
 
-// 사전규격 — minimal version (foundation). The UI agent ports the full view
-// from prototype/src/views/Lists.tsx (Prespecs).
+// 사전규격. Nothing here depends on the viewer, so it stays a Server Component.
 
 export const metadata: Metadata = { title: "사전규격" };
 
 export default async function PrespecsPage() {
   const ds = await getDataSource();
   const all = await ds.listPrespecs();
-  const active = all
-    .filter((p) => p.linkedBidIds.length === 0)
-    .sort((a, b) => Date.parse(a.opinionCloseAt) - Date.parse(b.opinionCloseAt));
+  const now = Date.now();
+  const byOpinionClose = (a: { opinionCloseAt: string }, b: { opinionCloseAt: string }) =>
+    Date.parse(a.opinionCloseAt) - Date.parse(b.opinionCloseAt);
+  const waiting = all.filter((p) => p.linkedBidIds.length === 0);
+  const active = waiting.filter((p) => Date.parse(p.opinionCloseAt) >= now).sort(byOpinionClose);
+  const closed = waiting.filter((p) => Date.parse(p.opinionCloseAt) < now).sort((a, b) => byOpinionClose(b, a));
   const done = all.filter((p) => p.linkedBidIds.length > 0);
 
   return (
     <div className="page">
       <header className="page__head">
         <p className="eyebrow">
-          사전규격 공개 {ds.mode === "demo" && <span className="demo-badge">가상 데이터</span>}
+          사전규격 공개 <ModeBadge />
         </p>
         <h1 className="page__title">공고 전에 먼저 보는 사업</h1>
         <p className="page__lede">
           발주기관이 본공고 전에 규격을 공개한 SW 사업입니다. 의견 마감 전에 과업 범위와 자격 조건을 확인하면 제안 준비를 1~2주 앞당길 수 있습니다.
         </p>
       </header>
+
       <h2 className="section__title section__title--first">의견 접수 중 {active.length}건</h2>
-      <ul className="grid-list">
-        {active.map((p) => {
-          const left = daysUntil(p.opinionCloseAt);
-          return (
+      {active.length > 0 ? (
+        <ul className="grid-list">
+          {active.map((p) => (
             <li key={p.id}>
-              <article className="prespec">
-                <p className="prespec__top">
-                  <span className={`tag ${left <= 2 ? "tag--hot" : "tag--accent"}`}>
-                    의견 마감 {left <= 0 ? "오늘" : `D-${left}`}
-                  </span>{" "}
-                  <span className="prespec__price num">{formatWon(p.estPrice)}</span>
-                </p>
-                <h3 className="prespec__title">{p.title}</h3>
-                <p className="prespec__meta">
-                  {p.agency}
-                  {p.expectedNoticeAt && <> · 공고 예상 {shortDate(p.expectedNoticeAt)}</>}
-                </p>
-              </article>
+              <PrespecItem p={p} />
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      ) : (
+        <div className="empty">
+          <p className="empty__title">의견을 받는 사전규격이 없어요</p>
+          <p className="empty__text">새 사전규격이 공개되면 여기에 표시됩니다.</p>
+        </div>
+      )}
+
+      {closed.length > 0 && (
+        <>
+          <h2 className="section__title section__title--sub">의견 마감, 본공고 대기 {closed.length}건</h2>
+          <ul className="grid-list">
+            {closed.map((p) => (
+              <li key={p.id}>
+                <PrespecItem p={p} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       {done.length > 0 && (
         <>
           <h2 className="section__title section__title--sub">본공고로 전환된 사전규격</h2>
           <ul className="grid-list">
             {done.map((p) => (
               <li key={p.id}>
-                <article className="prespec">
-                  <p className="prespec__top">
-                    <span className="tag">본공고 전환</span>
-                  </p>
-                  <h3 className="prespec__title">{p.title}</h3>
-                  <p className="prespec__meta">{p.agency}</p>
-                </article>
+                <PrespecItem p={p} />
               </li>
             ))}
           </ul>

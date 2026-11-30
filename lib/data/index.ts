@@ -2,14 +2,18 @@ import "server-only";
 import { cache } from "react";
 import { unstable_rethrow } from "next/navigation";
 import { connection } from "next/server";
+import { publicSupabaseEnv } from "../supabase/env";
 import { demoSource } from "./demo";
 import type { DataSource } from "./source";
 
 export type { DataMode, DataSource, SaveProfileResult, ToggleWatchResult, Viewer } from "./source";
 
-/** True when the public Supabase settings are present (values are never read here beyond presence). */
+/**
+ * True when the public Supabase settings are present and well formed (the same
+ * test every Supabase client uses, so a malformed URL means demo mode everywhere).
+ */
 export function supabaseConfigured(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+  return publicSupabaseEnv() !== null;
 }
 
 /** Reuse the list fetched to decide the mode, instead of querying twice. */

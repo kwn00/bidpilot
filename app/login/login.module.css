@@ -1,0 +1,110 @@
+/* Login page. Uses the app's tokens (app/globals.css), so both themes apply. */
+
+.wrap {
+  display: grid;
+  gap: 20px;
+  max-width: 34rem;
+}
+
+.card {
+  display: grid;
+  gap: 16px;
+  padding: 22px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.submit {
+  flex: 0 0 auto;
+}
+
+.error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--hot);
+  text-wrap: pretty;
+}
+
+.error > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.sent {
+  border-color: color-mix(in srgb, var(--go) 35%, transparent);
+  background: var(--go-soft);
+}
+
+.sentTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.sentTitle:focus {
+  outline: none;
+}
+
+.sentTitle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.sentTitle > svg {
+  flex: none;
+  color: var(--go);
+}
+
+.address {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.notes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 1.1em;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+/* .link-btn is inline; make the tap area 44px tall. */
+.again {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  justify-self: start;
+}
+
+.aside {
+  display: grid;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
+}
+
+.aside h2 {
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}

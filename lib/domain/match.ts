@@ -7,7 +7,6 @@ import type {
   MatchResult,
   Profile,
   Requirement,
-  RequirementsStatus,
   Verdict,
 } from "./types";
 import { formatWon, isoLocal, kstParts } from "./format";
@@ -85,14 +84,6 @@ export const METHOD_SHORT: { [K in ContractMethod]: string } = {
   negotiation: "협상",
   qualification: "적격심사",
   other: "기타",
-};
-
-export const REQUIREMENTS_STATUS_LABEL: { [K in RequirementsStatus]: string } = {
-  pending: "첨부 문서 분석 전",
-  api_only: "공고 데이터만 확인",
-  extracted: "첨부 문서 분석 완료",
-  failed: "첨부 문서 분석 실패",
-  unsupported: "읽을 수 없는 첨부 형식",
 };
 
 const dotted = (iso: string) => iso.replaceAll("-", ".");
