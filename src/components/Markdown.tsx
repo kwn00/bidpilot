@@ -36,16 +36,16 @@ export function Markdown({ source }: { source: string }) {
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(trimmed);
     if (h) {
-      const level = Math.min(h[1].length + 2, 6);
-      const Tag = `h${level}` as "h3" | "h4" | "h5" | "h6";
+      const level = Math.min(h[1].length + 1, 6);
+      const Tag = `h${level}` as "h2" | "h3" | "h4" | "h5" | "h6";
       blocks.push(<Tag key={k++}>{inline(h[2], `h${k}`)}</Tag>);
       i++;
       continue;
     }
-    if (/^\|.*\|$/.test(trimmed)) {
+    if (/^\|.+\|/.test(trimmed)) {
       const rows: string[][] = [];
-      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
-        const cells = lines[i].trim().slice(1, -1).split("|").map((c) => c.trim());
+      while (i < lines.length && /^\|.+\|/.test(lines[i].trim())) {
+        const cells = lines[i].trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
         if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) rows.push(cells);
         i++;
       }
@@ -102,8 +102,10 @@ export function Markdown({ source }: { source: string }) {
       );
       continue;
     }
-    const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\||[-*•]\s|\d+[.)]\s)/.test(lines[i].trim())) {
+    // A paragraph always consumes its first line, so the loop always advances.
+    const para: string[] = [trimmed];
+    i++;
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\|.+\||[-*•]\s|\d+[.)]\s)/.test(lines[i].trim())) {
       para.push(lines[i].trim());
       i++;
     }

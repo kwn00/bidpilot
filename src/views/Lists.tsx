@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Bookmark } from "lucide-react";
 import type { MatchResult } from "../engine/types";
 import { DEMO_PRESPECS } from "../data/demo";
@@ -18,6 +19,7 @@ export function Prespecs() {
           발주기관이 본공고 전에 규격을 공개한 SW 사업입니다. 의견 마감 전에 과업 범위와 자격 조건을 확인하면 제안 준비를 1~2주 앞당길 수 있습니다.
         </p>
       </header>
+      <h2 className="section__title section__title--first">의견 접수 중 {active.length}건</h2>
       <ul className="grid-list">
         {active.map((p) => (
           <li key={p.id}>
@@ -53,11 +55,26 @@ export function Watchlist({
   companyName: string;
 }) {
   const items = matches.filter((m) => watchlist.includes(m.bid.id)).sort((a, b) => a.bid.closeOffset - b.bid.closeOffset);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Removing a card removes the focused button with it: move focus to the
+  // next card's bookmark button, else the previous one, else the heading.
+  const unwatch = (id: string) => {
+    const idx = items.findIndex((m) => m.bid.id === id);
+    onToggleWatch(id);
+    window.requestAnimationFrame(() => {
+      const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>(".watch-btn");
+      const target = buttons?.[Math.min(idx, (buttons?.length ?? 1) - 1)];
+      if (target) target.focus();
+      else document.querySelector<HTMLElement>(".page__title")?.focus();
+    });
+  };
   return (
     <div className="page">
       <header className="page__head">
         <p className="eyebrow">관심 공고</p>
-        <h1 className="page__title">담아 둔 공고 {items.length}건</h1>
+        <h1 className="page__title" tabIndex={-1}>
+          담아 둔 공고 {items.length}건
+        </h1>
         <p className="page__lede">마감이 가까운 순서입니다. 공고 카드의 책갈피 버튼으로 담거나 뺄 수 있습니다.</p>
       </header>
       {items.length === 0 ? (
@@ -72,13 +89,16 @@ export function Watchlist({
           </p>
         </div>
       ) : (
-        <ul className="card-list">
+        <>
+        <h2 className="sr-only">담아 둔 공고 목록</h2>
+        <ul className="card-list" ref={listRef}>
           {items.map((m) => (
             <li key={m.bid.id}>
-              <BidCard match={m} watched onToggleWatch={onToggleWatch} companyName={companyName} />
+              <BidCard match={m} watched onToggleWatch={unwatch} companyName={companyName} />
             </li>
           ))}
         </ul>
+        </>
       )}
     </div>
   );

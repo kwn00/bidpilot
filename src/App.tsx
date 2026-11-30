@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bookmark, Building2, LayoutList, Radar } from "lucide-react";
 import { DEMO_BIDS } from "./data/demo";
-import { matchAll, matchBid } from "./engine/match";
+import { matchEvery, matchBid } from "./engine/match";
 import { useRoute, type Route } from "./platform/router";
 import { useWorkspace } from "./platform/workspace";
 import { Today } from "./views/Today";
@@ -32,6 +32,38 @@ function Logo() {
   );
 }
 
+/** Last-resort guard: a render error shows a recovery screen, not a blank page. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="crash">
+        <h1 className="page__title">화면을 그리는 중 문제가 생겼어요</h1>
+        <p className="page__lede">저장된 프로필이 이 버전과 맞지 않을 수 있어요. 데모 데이터로 다시 시작하면 대부분 해결됩니다.</p>
+        <button
+          type="button"
+          className="btn btn--accent"
+          onClick={() => {
+            try {
+              localStorage.removeItem("bidpilot.workspace.v1");
+            } catch {
+              /* storage blocked: nothing to clear */
+            }
+            location.hash = "#today";
+            location.reload();
+          }}
+        >
+          데모 데이터로 다시 시작
+        </button>
+      </div>
+    );
+  }
+}
+
 export function App() {
   const route = useRoute();
   const { ws, mode, save, toggleWatch, resetDemo } = useWorkspace();
@@ -46,8 +78,14 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const matches = useMemo(() => matchAll(DEMO_BIDS, ws.profile), [ws.profile]);
-  const hiddenCount = DEMO_BIDS.length - matches.length;
+  const every = useMemo(() => matchEvery(DEMO_BIDS, ws.profile), [ws.profile]);
+  const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
+  const hiddenCount = every.length - matches.length;
+  const watchCount = ws.watchlist.filter((id) => DEMO_BIDS.some((b) => b.id === id)).length;
+  const onToggleWatch = useCallback(
+    (id: string) => notify(toggleWatch(id) ? "관심 공고에 담았어요." : "관심 공고에서 뺐어요."),
+    [toggleWatch, notify],
+  );
 
   // On navigation: scroll to top and move focus to the new page's heading.
   const routeKey = route.name === "bid" ? `bid-${route.id}` : route.name;
@@ -77,14 +115,14 @@ export function App() {
         match={matchBid(bid, ws.profile)}
         profile={ws.profile}
         watched={ws.watchlist.includes(bid.id)}
-        onToggleWatch={toggleWatch}
+        onToggleWatch={onToggleWatch}
         notify={notify}
       />
     ) : (
       <div className="page">
         <h1 className="page__title">공고를 찾을 수 없어요</h1>
         <p className="page__lede">
-          주소가 바뀌었거나 마감된 공고입니다.{" "}
+          주소가 바뀌었거나 마감된 공고예요.{" "}
           <a className="link" href="#today">
             오늘 공고로 돌아가기
           </a>
@@ -94,7 +132,7 @@ export function App() {
   } else if (route.name === "prespec") {
     view = <Prespecs />;
   } else if (route.name === "watch") {
-    view = <Watchlist matches={matches} watchlist={ws.watchlist} onToggleWatch={toggleWatch} companyName={ws.profile.companyName} />;
+    view = <Watchlist matches={every} watchlist={ws.watchlist} onToggleWatch={onToggleWatch} companyName={ws.profile.companyName} />;
   } else if (route.name === "company") {
     view = <Company ws={ws} mode={mode} onSave={save} onReset={resetDemo} notify={notify} />;
   } else {
@@ -103,7 +141,7 @@ export function App() {
         matches={matches}
         hiddenCount={hiddenCount}
         watchlist={ws.watchlist}
-        onToggleWatch={toggleWatch}
+        onToggleWatch={onToggleWatch}
         companyName={ws.profile.companyName}
       />
     );
@@ -138,7 +176,13 @@ export function App() {
               <a href={`#${name}`} className="nav__link" aria-current={activeNav === name ? "page" : undefined}>
                 <Icon aria-hidden="true" size={20} />
                 <span className="nav__label">{label}</span>
-                {name === "watch" && ws.watchlist.length > 0 && <span className="nav__count num">{ws.watchlist.length}</span>}
+                {name === "watch" && watchCount > 0 && (
+                  <span className="nav__count num">
+                    <span className="sr-only">, </span>
+                    {watchCount}
+                    <span className="sr-only">건</span>
+                  </span>
+                )}
               </a>
             </li>
           ))}

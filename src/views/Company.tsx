@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Building2, Cloud, HardDrive, Loader2, Plus, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import type { CompanySize, Profile, Record as WorkRecord } from "../engine/types";
-import { CREDIT_GRADES, SIZE_LABEL, matchAll } from "../engine/match";
-import { formatWon } from "../engine/format";
-import { DEMO_BIDS, DEMO_PROFILE, KNOWN_DP_PRODUCTS, KNOWN_LICENSES, REGIONS } from "../data/demo";
+import { CREDIT_GRADES, REGIONS, SIZE_LABEL, matchAll } from "../engine/match";
+import { formatWon, isoLocal } from "../engine/format";
+import { DEMO_BIDS, DEMO_PROFILE, KNOWN_DP_PRODUCTS, KNOWN_LICENSES } from "../data/demo";
 import type { StoreMode, Workspace } from "../platform/workspace";
 import { verdictCounts } from "../components/charts";
 import { DemoBadge } from "../components/primitives";
@@ -22,12 +22,16 @@ function TagInput({
   onChange: (v: string[]) => void;
 }) {
   const [text, setText] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
   const add = () => {
     const v = text.trim();
     if (v && !values.includes(v)) onChange([...values, v]);
     setText("");
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // A Hangul syllable still being composed must not be committed as a tag.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       add();
@@ -44,17 +48,29 @@ function TagInput({
         {values.map((v) => (
           <span key={v} className="tag-pill">
             {v}
-            <button type="button" aria-label={`${v} 삭제`} onClick={() => onChange(values.filter((x) => x !== v))}>
+            <button
+              type="button"
+              aria-label={`${v} 삭제`}
+              onClick={() => {
+                onChange(values.filter((x) => x !== v));
+                inputRef.current?.focus();
+              }}
+            >
               <X aria-hidden="true" size={13} />
             </button>
           </span>
         ))}
         <input
           id={id}
+          ref={inputRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
-          onBlur={add}
+          onCompositionStart={() => (composing.current = true)}
+          onCompositionEnd={() => (composing.current = false)}
+          onBlur={() => {
+            if (!composing.current) add();
+          }}
           placeholder="입력 후 Enter"
           aria-describedby={`${id}-hint`}
         />
@@ -83,7 +99,16 @@ export function Company({
 }) {
   const [draft, setDraft] = useState<Profile>(ws.profile);
   const [lookup, setLookup] = useState<"idle" | "busy" | "done">("idle");
-  useEffect(() => setDraft(ws.profile), [ws.profile]);
+  const baseRef = useRef(ws.profile);
+  const licenseAddRef = useRef<HTMLSelectElement>(null);
+  const dpAddRef = useRef<HTMLSelectElement>(null);
+  const recordAddRef = useRef<HTMLButtonElement>(null);
+  // Adopt a profile that changed elsewhere (another tab, a saved copy) only
+  // when the form has no unsaved edits.
+  useEffect(() => {
+    setDraft((d) => (JSON.stringify(d) === JSON.stringify(baseRef.current) ? ws.profile : d));
+    baseRef.current = ws.profile;
+  }, [ws.profile]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(ws.profile);
   const before = useMemo(() => verdictCounts(matchAll(DEMO_BIDS, ws.profile)), [ws.profile]);
@@ -124,7 +149,7 @@ export function Company({
         </p>
         <h1 className="page__title">판정은 이 정보로 계산됩니다</h1>
         <p className="page__lede">
-          업종, 지역, 기업 규모, 직접생산확인, 실적이 공고의 참가자격과 하나씩 대조됩니다. 바꾸면 오른쪽에서 결과가 바로 달라집니다.
+          업종, 지역, 기업 규모, 직접생산확인, 실적이 공고의 참가자격과 하나씩 대조됩니다. 값을 바꾸면 미리보기 결과가 바로 달라집니다.
         </p>
       </header>
 
@@ -134,7 +159,7 @@ export function Company({
           onSubmit={(e) => {
             e.preventDefault();
             onSave({ ...ws, profile: draft, customized: true });
-            notify("프로필을 저장했어요. 피드를 다시 계산했습니다.");
+            notify("프로필을 저장했어요. 피드도 다시 계산했어요.");
           }}
         >
           <fieldset className="fieldset">
@@ -144,7 +169,13 @@ export function Company({
                 <label htmlFor="company-name" className="field__label">
                   회사명
                 </label>
-                <input id="company-name" className="input" value={draft.companyName} onChange={(e) => set("companyName", e.target.value)} />
+                <input
+                  id="company-name"
+                  className="input"
+                  autoComplete="organization"
+                  value={draft.companyName}
+                  onChange={(e) => set("companyName", e.target.value)}
+                />
               </div>
               <div className="field">
                 <label htmlFor="biz-no" className="field__label">
@@ -165,7 +196,7 @@ export function Company({
                   </button>
                 </div>
                 <p id="biz-no-hint" className="field__hint">
-                  실데이터 연결 후에는 조달청 사용자정보로 등록 업종과 공급물품을 가져옵니다. 지금은 데모 값을 채웁니다.
+                  실데이터 연결 후에는 나라장터 조달업체 정보로 등록 업종을, 공공구매종합정보망으로 직접생산확인을 가져옵니다. 지금은 데모 값을 채웁니다.
                 </p>
               </div>
             </div>
@@ -186,13 +217,22 @@ export function Company({
                 <label htmlFor="region" className="field__label">
                   본사 소재지
                 </label>
-                <select id="region" className="input" value={draft.region} onChange={(e) => set("region", e.target.value)}>
+                <select
+                  id="region"
+                  className="input"
+                  value={draft.region}
+                  onChange={(e) => set("region", e.target.value)}
+                  aria-describedby="region-hint"
+                >
                   {REGIONS.map((r) => (
                     <option key={r} value={r}>
-                      {r}
+                      {r === "전남광주" ? "전남광주통합특별시" : r}
                     </option>
                   ))}
                 </select>
+                <p id="region-hint" className="field__hint">
+                  지역 제한은 법인등기부상 본점 소재지로 판단합니다.
+                </p>
               </div>
               <div className="field">
                 <label htmlFor="credit" className="field__label">
@@ -225,7 +265,10 @@ export function Company({
                       type="button"
                       className="icon-btn icon-btn--sm"
                       aria-label={`${l.name} 삭제`}
-                      onClick={() => set("licenses", draft.licenses.filter((x) => x.code !== l.code))}
+                      onClick={() => {
+                        set("licenses", draft.licenses.filter((x) => x.code !== l.code));
+                        licenseAddRef.current?.focus();
+                      }}
                     >
                       <Trash2 aria-hidden="true" size={15} />
                     </button>
@@ -236,6 +279,7 @@ export function Company({
                 업종 추가
               </label>
               <select
+                ref={licenseAddRef}
                 id="license-add"
                 className="input input--sm"
                 value=""
@@ -280,7 +324,10 @@ export function Company({
                       type="button"
                       className="icon-btn icon-btn--sm"
                       aria-label={`${d.product} 삭제`}
-                      onClick={() => set("directProduction", draft.directProduction.filter((x) => x.product !== d.product))}
+                      onClick={() => {
+                        set("directProduction", draft.directProduction.filter((x) => x.product !== d.product));
+                        dpAddRef.current?.focus();
+                      }}
                     >
                       <Trash2 aria-hidden="true" size={15} />
                     </button>
@@ -291,6 +338,7 @@ export function Company({
                 직접생산확인 추가
               </label>
               <select
+                ref={dpAddRef}
                 id="dp-add"
                 className="input input--sm"
                 value=""
@@ -299,7 +347,7 @@ export function Company({
                   if (p && !draft.directProduction.some((x) => x.product === p)) {
                     const until = new Date();
                     until.setFullYear(until.getFullYear() + 1);
-                    set("directProduction", [...draft.directProduction, { product: p, validUntil: until.toISOString().slice(0, 10) }]);
+                    set("directProduction", [...draft.directProduction, { product: p, validUntil: isoLocal(until) }]);
                   }
                 }}
               >
@@ -376,7 +424,10 @@ export function Company({
                     type="button"
                     className="icon-btn record__del"
                     aria-label={`${r.title || "실적"} 삭제`}
-                    onClick={() => set("records", draft.records.filter((x) => x.id !== r.id))}
+                    onClick={() => {
+                      set("records", draft.records.filter((x) => x.id !== r.id));
+                      recordAddRef.current?.focus();
+                    }}
                   >
                     <Trash2 aria-hidden="true" size={16} />
                   </button>
@@ -384,6 +435,7 @@ export function Company({
               ))}
             </ul>
             <button
+              ref={recordAddRef}
               type="button"
               className="btn btn--ghost btn--sm"
               onClick={() =>
@@ -460,7 +512,8 @@ export function Company({
                 className="btn btn--ghost btn--sm"
                 onClick={() => {
                   onReset();
-                  notify("데모 프로필로 되돌렸어요.");
+                  setDraft(DEMO_PROFILE);
+                  notify("데모 회사 프로필로 되돌렸어요.");
                 }}
               >
                 <Building2 aria-hidden="true" size={15} /> 데모 회사로
@@ -472,9 +525,17 @@ export function Company({
           </div>
         </form>
 
-        <aside className="preview" aria-label="변경 결과 미리보기" aria-live="polite">
+        <aside className="preview" aria-label="변경 결과 미리보기">
           <p className="eyebrow">이 조건이면</p>
-          <p className="preview__title">오늘 공고 {DEMO_BIDS.length}건 판정</p>
+          <p className="preview__title">
+            공고 {after.go + after.check + after.no}건 판정
+            {DEMO_BIDS.length - (after.go + after.check + after.no) > 0 && (
+              <span className="preview__hidden"> · 숨김 {DEMO_BIDS.length - (after.go + after.check + after.no)}건</span>
+            )}
+          </p>
+          <p className="sr-only" aria-live="polite" aria-atomic="true">
+            {`미리보기: 참여가능 ${after.go}건, 확인필요 ${after.check}건, 참여불가 ${after.no}건`}
+          </p>
           <dl className="preview__stats">
             {(["go", "check", "no"] as const).map((v) => {
               const d = after[v] - before[v];

@@ -39,14 +39,17 @@ export function useClaudeText() {
         signal: c.signal,
         cache: false,
         onText: ({ text: t }) => {
+          if (ctl.current !== c) return;
           setState("streaming");
           setText(t);
         },
       });
+      if (ctl.current !== c) return;
       setText(res.text);
       setState("done");
-      if (res.truncated) setError("답변이 길어 중간에 끊겼어요. 필요한 부분만 다시 요청해 보세요.");
+      setError(res.truncated ? "답변이 길어 중간에 끊겼어요. 필요한 부분만 다시 요청해 보세요." : null);
     } catch (e) {
+      if (ctl.current !== c) return;
       const err = e as SampleError;
       setText(err.text ?? "");
       setState(err.text ? "done" : "error");

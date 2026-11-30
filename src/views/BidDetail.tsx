@@ -78,9 +78,52 @@ export function BidDetail({
           </span>
         </p>
         <p className="detail__summary">{bid.summary}</p>
+        <VerdictStamp verdict={verdict} />
       </header>
 
       <div className="detail__grid">
+        <section className="summary-card" aria-label="요약과 작업">
+            <dl className="kv">
+              <div>
+                <dt>추정가격</dt>
+                <dd className="num">{formatWon(bid.estPrice)}</dd>
+              </div>
+              {bid.basePrice && (
+                <div>
+                  <dt>기초금액</dt>
+                  <dd className="num">{formatWon(bid.basePrice)}</dd>
+                </div>
+              )}
+              <div>
+                <dt>입찰 마감</dt>
+                <dd className="num">
+                  {fullDate(close)} <DDay date={close} />
+                </dd>
+              </div>
+              <div>
+                <dt>지역</dt>
+                <dd>
+                  {(() => {
+                    const r = bid.requirements.find((q) => q.rule.type === "region");
+                    return r && r.rule.type === "region" ? (r.rule.allowed === "nationwide" ? "전국" : r.rule.allowed.join(", ")) : "-";
+                  })()}
+                </dd>
+              </div>
+            </dl>
+            <div className="summary-card__actions">
+              <button type="button" className="btn btn--accent" onClick={() => setMemoOpen(true)}>
+                <FileSignature aria-hidden="true" size={17} /> 참여 품의서 만들기
+              </button>
+              <button type="button" className="btn btn--ghost" aria-pressed={watched} onClick={() => onToggleWatch(bid.id)}>
+                {watched ? <BookmarkCheck aria-hidden="true" size={17} /> : <Bookmark aria-hidden="true" size={17} />}
+                관심 공고
+              </button>
+              <a className="btn btn--ghost" href="https://www.g2b.go.kr" target="_blank" rel="noopener noreferrer">
+                <ExternalLink aria-hidden="true" size={16} /> 나라장터 열기<span className="sr-only">(새 창)</span>
+              </a>
+            </div>
+            <p className="summary-card__fine">가상 공고라 나라장터에는 원문이 없습니다. 실데이터 연결 후에는 공고 원문으로 바로 이동합니다.</p>
+          </section>
         <div className="detail__main">
           <Section
             title="판정 근거"
@@ -89,7 +132,7 @@ export function BidDetail({
             <ol className="checks">
               {checks.map((c) => (
                 <li key={c.requirement.id} className={`check check--${c.status}`}>
-                  <StatusIcon status={c.status} />
+                  <StatusIcon status={c.status} decorative />
                   <div className="check__body">
                     <p className="check__title">
                       {c.requirement.title}
@@ -157,51 +200,7 @@ export function BidDetail({
           </Section>
         </div>
 
-        <aside className="detail__aside" aria-label="요약과 작업">
-          <div className="summary-card">
-            <VerdictStamp verdict={verdict} />
-            <dl className="kv">
-              <div>
-                <dt>추정가격</dt>
-                <dd className="num">{formatWon(bid.estPrice)}</dd>
-              </div>
-              {bid.basePrice && (
-                <div>
-                  <dt>기초금액</dt>
-                  <dd className="num">{formatWon(bid.basePrice)}</dd>
-                </div>
-              )}
-              <div>
-                <dt>입찰 마감</dt>
-                <dd className="num">
-                  {fullDate(close)} <DDay date={close} />
-                </dd>
-              </div>
-              <div>
-                <dt>지역</dt>
-                <dd>
-                  {(() => {
-                    const r = bid.requirements.find((q) => q.rule.type === "region");
-                    return r && r.rule.type === "region" ? (r.rule.allowed === "nationwide" ? "전국" : r.rule.allowed.join(", ")) : "-";
-                  })()}
-                </dd>
-              </div>
-            </dl>
-            <div className="summary-card__actions">
-              <button type="button" className="btn btn--accent" onClick={() => setMemoOpen(true)}>
-                <FileSignature aria-hidden="true" size={17} /> 참여 품의서 만들기
-              </button>
-              <button type="button" className="btn btn--ghost" aria-pressed={watched} onClick={() => onToggleWatch(bid.id)}>
-                {watched ? <BookmarkCheck aria-hidden="true" size={17} /> : <Bookmark aria-hidden="true" size={17} />}
-                {watched ? "관심 공고에 담김" : "관심 공고에 담기"}
-              </button>
-              <a className="btn btn--ghost" href="https://www.g2b.go.kr" target="_blank" rel="noopener noreferrer">
-                <ExternalLink aria-hidden="true" size={16} /> 나라장터 열기
-              </a>
-            </div>
-            <p className="summary-card__fine">가상 공고라 나라장터에는 원문이 없습니다. 실데이터 연결 후에는 공고 원문으로 바로 이동합니다.</p>
-          </div>
-
+        <aside className="detail__side" aria-label="일정과 과업 범위">
           <div className="timeline-card">
             <h2 className="rail__title">일정</h2>
             <ol className="timeline">

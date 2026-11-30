@@ -2,17 +2,24 @@
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 
-/** 2억 4,000만원 · 9,800만원 · 1,250만원 */
+/** 2억 4,000만원 · 9,800만원 · 1,250만원 (rounded to 만원) */
 export function formatWon(won: number): string {
   if (!Number.isFinite(won)) return "-";
-  const sign = won < 0 ? "-" : "";
-  const abs = Math.abs(Math.round(won));
-  const eok = Math.floor(abs / 100_000_000);
-  const man = Math.round((abs % 100_000_000) / 10_000);
-  if (eok > 0 && man > 0) return `${sign}${eok.toLocaleString("ko-KR")}억 ${man.toLocaleString("ko-KR")}만원`;
+  const n = Math.round(won);
+  const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  if (abs < 5_000) return `${abs === 0 ? "" : sign}${abs.toLocaleString("ko-KR")}원`;
+  const totalMan = Math.round(abs / 10_000);
+  const eok = Math.floor(totalMan / 10_000);
+  const man = totalMan % 10_000;
+  if (eok > 0 && man > 0) return `${sign}${eok.toLocaleString("ko-KR")}억\u00a0${man.toLocaleString("ko-KR")}만원`;
   if (eok > 0) return `${sign}${eok.toLocaleString("ko-KR")}억원`;
-  if (man > 0) return `${sign}${man.toLocaleString("ko-KR")}만원`;
-  return `${sign}${abs.toLocaleString("ko-KR")}원`;
+  return `${sign}${man.toLocaleString("ko-KR")}만원`;
+}
+
+/** YYYY-MM-DD in local time (never toISOString, which is UTC). */
+export function isoLocal(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 /** 240,000,000원 */

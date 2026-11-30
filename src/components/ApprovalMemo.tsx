@@ -3,6 +3,7 @@ import { Copy, Download, Sparkles, Stamp } from "lucide-react";
 import type { MatchResult, Profile } from "../engine/types";
 import { STATUS_LABEL, VERDICT_LABEL } from "../engine/match";
 import { dateFromOffset, formatWon, fullDate } from "../engine/format";
+import { CheckCheck } from "lucide-react";
 import { METHOD_LABEL } from "./labels";
 import { memoMarkdown, memoOpinion } from "./drafts";
 import { copyText, getDownloads, useClaudeText } from "./useClaudeText";
@@ -29,8 +30,20 @@ export function ApprovalMemo({
   const ai = useClaudeText();
   const opinion = ai.text || baseOpinion;
   const busy = ai.state === "thinking" || ai.state === "streaming";
-  const docNo = `${profile.companyName.replace(/[㈜()\s]/g, "").slice(0, 4)}-입찰-${new Date().getFullYear()}-${bid.no.slice(-3)}`;
+  const docNo = `입찰-${new Date().getFullYear()}-${bid.no.slice(-4)}`;
   const today = fullDate(new Date());
+  const signDate = `${new Date().getMonth() + 1}.${new Date().getDate()}`;
+  const done = signed >= APPROVERS.length;
+  const close = () => {
+    ai.stop();
+    onClose();
+  };
+  const sign = () => {
+    if (done) return;
+    const who = APPROVERS[signed];
+    setSigned(signed + 1);
+    notify(`${who} 결재를 표시했어요.`);
+  };
 
   const askClaude = () =>
     ai.run(
@@ -65,26 +78,26 @@ export function ApprovalMemo({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="입찰 참여 품의서" wide>
+    <Modal open={open} onClose={close} title="입찰 참여 품의서" wide>
       <div className="memo-tools">
         <button
           type="button"
-          className="btn btn--accent btn--sm"
-          onClick={() => setSigned((s) => Math.min(APPROVERS.length, s + 1))}
-          disabled={signed >= APPROVERS.length}
+          className={`btn btn--sm ${done ? "btn--ghost is-done" : "btn--accent"}`}
+          onClick={sign}
+          aria-disabled={done}
         >
-          <Stamp aria-hidden="true" size={15} />
-          {signed >= APPROVERS.length ? "결재 완료" : `${APPROVERS[signed]} 결재`}
+          {done ? <CheckCheck aria-hidden="true" size={15} /> : <Stamp aria-hidden="true" size={15} />}
+          {done ? "결재 완료" : `${APPROVERS[signed]} 결재`}
         </button>
         {ai.available && (
           <button type="button" className="btn btn--ghost btn--sm" onClick={busy ? ai.stop : askClaude}>
             <Sparkles aria-hidden="true" size={15} /> {busy ? "멈추기" : "Claude로 의견 다듬기"}
           </button>
         )}
-        <button type="button" className="btn btn--ghost btn--sm" onClick={onCopy}>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={onCopy} disabled={busy}>
           <Copy aria-hidden="true" size={14} /> 복사
         </button>
-        <button type="button" className="btn btn--ghost btn--sm" onClick={onSave}>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={onSave} disabled={busy}>
           <Download aria-hidden="true" size={14} /> .md 저장
         </button>
       </div>
@@ -99,21 +112,22 @@ export function ApprovalMemo({
             </p>
           </div>
           <table className="approval" aria-label="결재란">
-            <thead>
+            <tbody>
               <tr>
+                <th rowSpan={3} scope="rowgroup" className="approval__side">
+                  결재
+                </th>
                 {APPROVERS.map((a) => (
                   <th key={a} scope="col">
                     {a}
                   </th>
                 ))}
               </tr>
-            </thead>
-            <tbody>
               <tr>
                 {APPROVERS.map((a, i) => (
-                  <td key={a}>
+                  <td key={a} className="approval__seal">
                     {i < signed ? (
-                      <span className="seal" role="img" aria-label={`${a} 결재함`}>
+                      <span className={`seal seal--${i}`} role="img" aria-label={`${a} 결재함`}>
                         {a === "대표" ? "승인" : "확인"}
                       </span>
                     ) : (
@@ -122,9 +136,21 @@ export function ApprovalMemo({
                   </td>
                 ))}
               </tr>
+              <tr className="approval__date">
+                {APPROVERS.map((a, i) => (
+                  <td key={a} className="mono">
+                    {i < signed ? signDate : ""}
+                  </td>
+                ))}
+              </tr>
             </tbody>
           </table>
         </header>
+
+        <p className="memo__lead">아래와 같이 입찰 참여를 품의하오니 검토 후 재가하여 주시기 바랍니다.</p>
+        <p className="memo__below" aria-hidden="true">
+          아 래
+        </p>
 
         <table className="memo__table">
           <tbody>

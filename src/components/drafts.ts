@@ -7,6 +7,12 @@ import { METHOD_LABEL } from "./labels";
 // Deterministic first drafts. They work with no AI at all; Claude, when the
 // viewer allows it, rewrites them from the same facts.
 
+/** True when the last syllable has a final consonant (받침), for 은/는, 이/가. */
+function hasBatchim(word: string): boolean {
+  const c = word.charCodeAt(word.length - 1) - 0xac00;
+  return c >= 0 && c < 11172 && c % 28 !== 0;
+}
+
 function relevantRecords(m: MatchResult, profile: Profile) {
   const kw = new Set(m.bid.keywords);
   return profile.records
@@ -30,7 +36,7 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
       ``,
       `### Ⅰ. 제안 개요`,
       `- 사업 이해: ${bid.summary}`,
-      `- 제안의 특장점${isIncumbent ? ": 현 수행사로서 운영 이력과 장애 이력 데이터를 바탕으로 한 개선안" : ": [확인 필요] 차별화 포인트 3가지"}`,
+      `- 제안의 특장점${isIncumbent ? ": 현재 수행 중인 사업의 운영 이력과 장애 이력 데이터를 바탕으로 한 개선안" : ": [확인 필요] 차별화 포인트 3가지"}`,
       ``,
       `### Ⅱ. 제안사 일반`,
       `- 회사 개요: ${profile.companyName}, ${SIZE_LABEL[profile.size]}, ${profile.region} 소재`,
@@ -54,17 +60,23 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
 
   const band = qualificationBand(bid.basePrice ?? bid.estPrice * 1.1, bid.lowerRate ?? 89.995, bid.localGov);
   const dp = bid.requirements.find((r) => r.rule.type === "directProduction");
+  const smallOnly = bid.requirements.some((r) => r.rule.type === "companySize" && !r.rule.allowed.includes("medium"));
   return [
     `## 적격심사 준비 목록`,
     `${bid.title} · ${bid.agency}`,
     ``,
-    `### 제출 서류(공고문의 적격심사 기준으로 최종 확인)`,
+    `### 제출 서류(공고문 적격심사 기준과 제출 기한을 최종 확인)`,
     `- 적격심사 자료 제출서`,
     `- 이행실적 증명서`,
     recLines,
     `- 경영상태: 신용평가등급 확인서(현재 ${profile.creditGrade || "[확인 필요]"})`,
-    dp && dp.rule.type === "directProduction" ? `- 직접생산확인 증명서: ${dp.rule.product}` : `- 해당 시 직접생산확인 증명서`,
-    `- 중소기업(소기업·소상공인) 확인서`,
+    smallOnly
+      ? `- 중소기업·소상공인 확인서(소기업·소상공인 확인, 중소기업현황정보시스템 발급)`
+      : `- 중소기업 확인서(중소기업현황정보시스템 발급)`,
+    `- 신인도 가·감점 증빙(해당 시)`,
+    ``,
+    `### 참가자격 확인`,
+    dp && dp.rule.type === "directProduction" ? `- 직접생산확인 증명서(${dp.rule.product}) 유효기간` : `- 공고문의 참가자격 요건`,
     ``,
     `### 투찰 메모`,
     `- 기초금액 ${formatWon(bid.basePrice ?? 0)}, 낙찰하한율 ${(bid.lowerRate ?? 0).toFixed(3)}%`,
@@ -121,12 +133,17 @@ export function memoOpinion(m: MatchResult, profile: Profile): string {
   const avg = bidders.length ? bidders.reduce((a, b) => a + b, 0) / bidders.length : null;
   const parts: string[] = [];
   parts.push(`참가자격 ${checks.length}개 항목 중 ${pass}개를 충족합니다.`);
-  if (fail.length) parts.push(`${fail.map((f) => f.requirement.title).join(", ")} 요건을 충족하지 못해 참여할 수 없습니다.`);
-  if (unknown.length) parts.push(`${unknown.map((u) => u.requirement.title).join(", ")}은(는) 공고 원문으로 확인이 필요합니다.`);
+  if (fail.length) {
+    parts.push(`등록된 프로필 기준으로 ${fail.map((f) => f.requirement.title).join(", ")} 요건을 충족하지 못해 참가자격이 없습니다.`);
+  }
+  if (unknown.length) {
+    const titles = unknown.map((u) => u.requirement.title).join(", ");
+    parts.push(`${titles}${hasBatchim(titles) ? "은" : "는"} 공고 원문 확인이 필요합니다.`);
+  }
   if (inc) {
     parts.push(
       inc.name === profile.companyName
-        ? `당사가 현 수행사(${inc.period})로 재계약 공고입니다.`
+        ? `당사가 현재 수행 중인 사업(${inc.period})의 후속 공고입니다.`
         : `현 수행사는 ${inc.name}(${inc.years}년 연속)입니다.`,
     );
   }
@@ -140,7 +157,7 @@ export function memoOpinion(m: MatchResult, profile: Profile): string {
       ? "참여를 권고하며, 투찰률은 결재 시 확정합니다."
       : verdict === "check"
         ? "확인 항목이 해소되면 참여를 권고합니다."
-        : "이번 공고는 참여하지 않을 것을 권고합니다.",
+        : "이번 공고에는 참여하지 않기를 권고합니다.",
   );
   return parts.join(" ");
 }

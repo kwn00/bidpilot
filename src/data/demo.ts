@@ -6,6 +6,17 @@ import type { Bid, Prespec, Profile, Requirement } from "../engine/types";
 
 const SW_LICENSE = { code: "1468", name: "소프트웨어사업자(컴퓨터관련서비스사업)" };
 
+// Years follow the viewer's calendar so the sample never looks stale.
+// Maintenance renewals posted from July onward are for next year's contract.
+const NOW = new Date();
+const Y = NOW.getFullYear();
+const C = NOW.getMonth() >= 6 ? Y + 1 : Y;
+const YY = String(Y).slice(2);
+const period = (from: number, to: number) => `${from}.1 ~ ${to}.12`;
+/** Notice numbers keep the real format in a range real notices never reach. */
+const bidNo = (n: string) => `R${YY}BK99${n}`;
+const preNo = (n: string) => `R${YY}BD99${n}`;
+
 function isoFromToday(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -13,21 +24,18 @@ function isoFromToday(days: number): string {
 }
 
 export const DEMO_PROFILE: Profile = {
-  companyName: "㈜한결소프트",
+  companyName: "㈜솔마루소프트",
   bizNo: "123-45-67890",
   size: "small",
   region: "서울",
   licenses: [SW_LICENSE],
-  directProduction: [
-    { product: "정보시스템유지관리서비스", validUntil: isoFromToday(240) },
-    { product: "소프트웨어유지및지원서비스", validUntil: isoFromToday(120) },
-  ],
+  directProduction: [{ product: "정보시스템유지관리서비스", validUntil: isoFromToday(240) }],
   creditGrade: "BBB0",
   records: [
-    { id: "r1", title: "가람시 통합민원시스템 유지관리", agency: "가람시청", amount: 180_000_000, year: 2025, keywords: ["유지관리", "민원", "웹"] },
-    { id: "r2", title: "다온정보진흥원 홈페이지 운영 및 유지보수", agency: "다온정보진흥원", amount: 92_000_000, year: 2025, keywords: ["홈페이지", "유지관리", "웹"] },
-    { id: "r3", title: "솔빛교육청 학사행정시스템 기능개선", agency: "솔빛교육청", amount: 260_000_000, year: 2025, keywords: ["교육", "기능개선", "유지관리"] },
-    { id: "r4", title: "누리보건연구원 연구데이터 포털 구축", agency: "누리보건연구원", amount: 310_000_000, year: 2024, keywords: ["데이터", "포털", "구축"] },
+    { id: "r1", title: "가람시 통합민원시스템 유지관리", agency: "가람시청", amount: 180_000_000, year: Y - 1, keywords: ["유지관리", "민원", "웹"] },
+    { id: "r2", title: "다온정보진흥원 홈페이지 운영 및 유지보수", agency: "다온정보진흥원", amount: 92_000_000, year: Y - 1, keywords: ["홈페이지", "유지관리", "웹"] },
+    { id: "r3", title: "솔빛교육청 학사행정시스템 기능개선", agency: "솔빛교육청", amount: 260_000_000, year: Y - 1, keywords: ["교육", "기능개선", "유지관리"] },
+    { id: "r4", title: "누리보건연구원 연구데이터 포털 구축", agency: "누리보건연구원", amount: 310_000_000, year: Y - 2, keywords: ["데이터", "포털", "구축"] },
   ],
   interests: ["유지관리", "유지보수", "홈페이지", "민원", "포털", "기능개선", "데이터", "교육"],
   excludes: ["하드웨어"],
@@ -68,12 +76,13 @@ const smeOnly = (article = "입찰공고문 제3조 1항"): Requirement => ({
 
 const smallOnly = (article = "입찰공고문 제3조 1항"): Requirement => ({
   id: "size",
-  title: "소기업·소상공인 제한",
+  title: "소기업·소상공인 제한경쟁",
   rule: { type: "companySize", allowed: ["micro", "small"] },
   source: {
     kind: "attachment",
     label: article,
-    quote: "추정가격 1억원 미만 사업으로 「중소기업기본법」에 따른 소기업 또는 소상공인만 참가할 수 있습니다.",
+    quote:
+      "「중소기업제품 구매촉진 및 판로지원에 관한 법률 시행령」에 따라 추정가격 1억원 미만인 이 입찰은 「중소기업기본법」 제2조제2항에 따른 소기업 또는 「소상공인기본법」 제2조에 따른 소상공인만 참가할 수 있습니다.",
   },
 });
 
@@ -107,9 +116,9 @@ const manual = (id: string, title: string, reason: string, label: string, quote:
 export const DEMO_BIDS: Bid[] = [
   {
     id: "b01",
-    no: "R26BK00412387",
+    no: bidNo("412387"),
     ord: "000",
-    title: "2027년 가람시 통합민원시스템 유지관리 용역",
+    title: `${C}년 가람시 통합민원시스템 유지관리 용역`,
     agency: "가람시청",
     localGov: true,
     workType: "일반용역",
@@ -121,7 +130,7 @@ export const DEMO_BIDS: Bid[] = [
     closeOffset: 6,
     openOffset: 7,
     keywords: ["유지관리", "민원", "웹"],
-    summary: "통합민원시스템과 연계 시스템 12종의 연간 유지관리. 현 수행사 재계약 여부가 걸린 공고입니다.",
+    summary: "통합민원시스템과 연계 시스템 12종의 연간 유지관리. 우리 회사가 수행 중인 사업의 후속 공고입니다.",
     scope: ["통합민원·전자결재 연계 12개 시스템 장애 대응(SLA 4시간)", "월 1회 정기점검과 보안 취약점 조치", "법령·서식 개정에 따른 기능개선 연 20건 이내", "상주 1명, 비상주 2명"],
     requirements: [
       license(),
@@ -131,7 +140,7 @@ export const DEMO_BIDS: Bid[] = [
       record(["유지관리"], 100_000_000, 3, "공고일 기준 최근 3년 이내 단일 계약금액 1억원 이상의 정보시스템 유지관리 수행 실적이 있는 자"),
     ],
     competition: {
-      incumbent: { name: "㈜한결소프트", period: "2025.1 ~ 2026.12", amount: 180_000_000, years: 2 },
+      incumbent: { name: "㈜솔마루소프트", period: period(C - 2, C - 1), amount: 180_000_000, years: 2 },
       pastBidders: [3, 4, 4, 5, 3],
       techScores: [
         { winner: 84.6, runnerUp: 83.9 },
@@ -145,7 +154,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b02",
-    no: "R26BK00413022",
+    no: bidNo("413022"),
     ord: "000",
     title: "다온정보진흥원 대표 홈페이지 통합 운영 및 유지보수",
     agency: "다온정보진흥원",
@@ -161,16 +170,16 @@ export const DEMO_BIDS: Bid[] = [
     keywords: ["홈페이지", "유지관리", "웹", "웹접근성"],
     summary: "대표 홈페이지와 하위 사이트 4종의 운영, 콘텐츠 갱신, 웹 접근성 인증 유지.",
     scope: ["대표 및 하위 사이트 4종 운영·콘텐츠 갱신", "웹 접근성 품질인증 유지 심사 대응", "월간 운영 보고와 통계 분석"],
-    requirements: [license(), region("nationwide"), smallOnly(), directProduction("소프트웨어유지및지원서비스")],
+    requirements: [license(), region("nationwide"), smallOnly(), directProduction("정보시스템유지관리서비스")],
     competition: {
-      incumbent: { name: "㈜바른웹", period: "2025.1 ~ 2026.12", amount: 94_000_000, years: 2 },
+      incumbent: { name: "㈜도담웹웍스", period: period(C - 2, C - 1), amount: 94_000_000, years: 2 },
       pastBidders: [41, 57, 49, 63, 52],
       assessRates: [99.62, 100.41, 99.87, 100.12, 99.35, 100.58, 99.94, 100.03, 99.71, 100.27, 99.48, 100.66, 99.83, 100.09, 99.58, 100.34, 99.91, 100.18, 99.66, 100.47, 99.79, 100.01, 99.43, 100.22],
     },
   },
   {
     id: "b03",
-    no: "R26BK00409871",
+    no: bidNo("409871"),
     ord: "001",
     title: "솔빛교육청 학사행정시스템 기능개선 및 유지관리",
     agency: "솔빛교육청",
@@ -195,7 +204,7 @@ export const DEMO_BIDS: Bid[] = [
       record(["교육", "학사"], 200_000_000, 5, "최근 5년 이내 교육행정 분야 정보시스템 구축 또는 유지관리 실적(단일 2억원 이상)"),
     ],
     competition: {
-      incumbent: { name: "㈜에듀링크", period: "2025.3 ~ 2026.12", amount: 310_000_000, years: 2 },
+      incumbent: { name: "㈜배움결정보", period: `${C - 2}.3 ~ ${C - 1}.12`, amount: 310_000_000, years: 2 },
       pastBidders: [5, 6, 4, 7],
       techScores: [
         { winner: 86.2, runnerUp: 84.9 },
@@ -208,7 +217,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b05",
-    no: "R26BK00414406",
+    no: bidNo("414406"),
     ord: "000",
     title: "새봄문화재단 누리집 운영 유지관리",
     agency: "새봄문화재단",
@@ -217,14 +226,14 @@ export const DEMO_BIDS: Bid[] = [
     method: "qualification",
     estPrice: 62_000_000,
     basePrice: 68_200_000,
-    lowerRate: 89.995,
+    lowerRate: 89.745,
     postedOffset: 0,
     closeOffset: 5,
     openOffset: 5,
     keywords: ["홈페이지", "유지관리", "문화"],
     summary: "재단 누리집과 공연 예매 연계 페이지의 운영. 서울 소재 업체로 지역이 제한됩니다.",
     scope: ["누리집 운영과 게시판 관리", "공연 예매 연계 페이지 유지보수", "분기별 보안 점검"],
-    requirements: [license(), region(["서울"]), smallOnly(), directProduction("소프트웨어유지및지원서비스")],
+    requirements: [license(), region(["서울"]), smallOnly(), directProduction("정보시스템유지관리서비스")],
     competition: {
       pastBidders: [38, 44, 51],
       assessRates: [99.11, 100.92, 99.74, 100.38, 98.86, 101.24, 99.95, 100.61, 99.42, 100.07, 99.28, 100.83, 99.66, 101.02],
@@ -232,7 +241,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b04",
-    no: "R26BK00410555",
+    no: bidNo("410555"),
     ord: "000",
     title: "미르기술평가원 평가관리시스템 운영 유지보수",
     agency: "미르기술평가원",
@@ -256,7 +265,7 @@ export const DEMO_BIDS: Bid[] = [
       record(["유지관리"], 300_000_000, 3, "최근 3년 이내 단일 계약 3억원 이상의 정보시스템 운영 또는 유지관리 실적"),
     ],
     competition: {
-      incumbent: { name: "㈜미래아이티", period: "2024.1 ~ 2026.12", amount: 440_000_000, years: 3 },
+      incumbent: { name: "㈜너울아이티", period: period(C - 3, C - 1), amount: 440_000_000, years: 3 },
       pastBidders: [6, 8, 7],
       techScores: [
         { winner: 87.1, runnerUp: 83.2 },
@@ -267,7 +276,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b06",
-    no: "R26BK00411739",
+    no: bidNo("411739"),
     ord: "000",
     title: "한빛도 통합데이터플랫폼 고도화",
     agency: "한빛도청",
@@ -308,7 +317,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b07",
-    no: "R26BK00412910",
+    no: bidNo("412910"),
     ord: "000",
     title: "누리보건연구원 연구관리시스템 기능개선",
     agency: "누리보건연구원",
@@ -339,14 +348,14 @@ export const DEMO_BIDS: Bid[] = [
       ),
     ],
     competition: {
-      incumbent: { name: "㈜누리데이타", period: "2026.2 ~ 2026.12", amount: 150_000_000, years: 1 },
+      incumbent: { name: "㈜이음결데이터", period: `${C - 1}.2 ~ ${C - 1}.12`, amount: 150_000_000, years: 1 },
       pastBidders: [28, 35, 31],
       assessRates: [99.83, 100.26, 99.51, 100.44, 99.97, 100.12, 99.69, 100.31, 99.88, 100.05, 99.57, 100.39],
     },
   },
   {
     id: "b08",
-    no: "R26BK00413577",
+    no: bidNo("413577"),
     ord: "002",
     title: "바다숲해양연구소 해양관측 데이터포털 유지관리",
     agency: "바다숲해양연구소",
@@ -354,7 +363,7 @@ export const DEMO_BIDS: Bid[] = [
     workType: "일반용역",
     method: "negotiation",
     estPrice: 290_000_000,
-    ratio: { tech: 80, price: 20 },
+    ratio: { tech: 90, price: 10 },
     postedOffset: -2,
     closeOffset: 5,
     openOffset: 6,
@@ -370,39 +379,39 @@ export const DEMO_BIDS: Bid[] = [
       record(["해양", "기상"], 0, 3, "최근 3년 이내 해양 또는 기상 분야 데이터 시스템 수행 실적 1건 이상(금액 무관)"),
     ],
     competition: {
-      incumbent: { name: "㈜오션소프트", period: "2025.1 ~ 2026.12", amount: 270_000_000, years: 2 },
+      incumbent: { name: "㈜물마루데이터", period: period(C - 2, C - 1), amount: 270_000_000, years: 2 },
       pastBidders: [3, 4, 3],
       techScores: [
-        { winner: 72.4, runnerUp: 70.9 },
-        { winner: 73.8, runnerUp: 73.1 },
-        { winner: 71.6, runnerUp: 69.4 },
+        { winner: 81.5, runnerUp: 79.8 },
+        { winner: 83.0, runnerUp: 82.2 },
+        { winner: 80.6, runnerUp: 78.1 },
       ],
     },
   },
   {
     id: "b09",
-    no: "R26BK00410213",
+    no: bidNo("410213"),
     ord: "000",
     title: "한빛도 공공와이파이 통신망 유지보수",
     agency: "한빛도청",
     localGov: true,
     workType: "일반용역",
     method: "qualification",
-    estPrice: 410_000_000,
-    basePrice: 451_000_000,
-    lowerRate: 87.995,
+    estPrice: 190_000_000,
+    basePrice: 209_000_000,
+    lowerRate: 89.745,
     postedOffset: -3,
     closeOffset: 6,
     openOffset: 6,
     keywords: ["통신망", "와이파이", "유지보수"],
     summary: "도내 공공와이파이 AP와 통신망 유지보수. 정보통신공사업 등록이 필요합니다.",
-    scope: ["AP 1,240대 장애 대응", "회선 품질 측정", "노후 장비 교체"],
-    requirements: [license(["0036"], "정보통신공사업 [0036]"), region(["한빛도"])],
+    scope: ["AP 620대 장애 대응", "회선 품질 측정", "노후 장비 교체"],
+    requirements: [license(["0036"], "정보통신공사업 [0036]"), region(["강원"])],
     competition: { pastBidders: [22, 30, 26] },
   },
   {
     id: "b10",
-    no: "R26BK00411084",
+    no: bidNo("411084"),
     ord: "000",
     title: "하늬도시공사 시설관리시스템 유지관리",
     agency: "하늬도시공사",
@@ -411,19 +420,19 @@ export const DEMO_BIDS: Bid[] = [
     method: "qualification",
     estPrice: 85_000_000,
     basePrice: 93_500_000,
-    lowerRate: 89.995,
+    lowerRate: 89.745,
     postedOffset: -1,
     closeOffset: 4,
     openOffset: 4,
     keywords: ["유지관리", "시설관리"],
-    summary: "공사 시설관리시스템 유지관리. 하늬시 소재 업체로 지역이 제한됩니다.",
+    summary: "공사 시설관리시스템 유지관리. 부산 소재 업체로 지역이 제한됩니다.",
     scope: ["시설물 점검 앱 유지보수", "민원 연계 모듈 장애 대응"],
-    requirements: [license(), region(["하늬시"]), smallOnly(), directProduction("정보시스템유지관리서비스")],
+    requirements: [license(), region(["부산"]), smallOnly(), directProduction("정보시스템유지관리서비스")],
     competition: { pastBidders: [17, 21, 19] },
   },
   {
     id: "b11",
-    no: "R26BK00412655",
+    no: bidNo("412655"),
     ord: "000",
     title: "다온정보진흥원 차세대 통합인증시스템 구축",
     agency: "다온정보진흥원",
@@ -449,7 +458,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b12",
-    no: "R26BK00413190",
+    no: bidNo("413190"),
     ord: "000",
     title: "미르기술평가원 전산장비 통합유지보수(하드웨어 포함)",
     agency: "미르기술평가원",
@@ -458,7 +467,7 @@ export const DEMO_BIDS: Bid[] = [
     method: "qualification",
     estPrice: 240_000_000,
     basePrice: 264_000_000,
-    lowerRate: 87.995,
+    lowerRate: 89.995,
     postedOffset: -1,
     closeOffset: 5,
     openOffset: 5,
@@ -470,12 +479,12 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b13",
-    no: "R26BK00409512",
+    no: bidNo("409512"),
     ord: "000",
     title: "라온산업진흥재단 기업지원 플랫폼 운영 및 고도화",
     agency: "라온산업진흥재단",
     localGov: true,
-    workType: "기술용역",
+    workType: "일반용역",
     method: "negotiation",
     estPrice: 520_000_000,
     ratio: { tech: 90, price: 10 },
@@ -483,22 +492,9 @@ export const DEMO_BIDS: Bid[] = [
     closeOffset: 8,
     openOffset: 9,
     keywords: ["플랫폼", "운영", "고도화"],
-    summary: "기업지원 통합 플랫폼의 운영과 고도화. 입찰참가자격 사전심사에 신용평가 기준이 있습니다.",
+    summary: "기업지원 플랫폼 운영과 기능 고도화. 고도화 비중이 커 정보시스템개발서비스 직접생산확인을 요구합니다.",
     scope: ["지원사업 신청·심사 모듈 운영", "기업 데이터 연계 고도화"],
-    requirements: [
-      license(),
-      region("nationwide"),
-      {
-        id: "credit",
-        title: "신용평가 기준",
-        rule: { type: "credit", minGrade: "A0" },
-        source: {
-          kind: "attachment",
-          label: "입찰참가자격 사전심사 기준 제7조",
-          quote: "경영상태는 회사채 또는 기업어음에 준하는 신용평가등급 A0 이상인 자로 합니다.",
-        },
-      },
-    ],
+    requirements: [license(), region("nationwide"), smeOnly(), directProduction("정보시스템개발서비스")],
     competition: {
       pastBidders: [4, 3],
       techScores: [{ winner: 85.2, runnerUp: 84.1 }],
@@ -506,7 +502,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b14",
-    no: "R26BK00412018",
+    no: bidNo("412018"),
     ord: "000",
     title: "가온역사박물관 전시안내 키오스크 콘텐츠 유지보수",
     agency: "가온역사박물관",
@@ -515,19 +511,19 @@ export const DEMO_BIDS: Bid[] = [
     method: "qualification",
     estPrice: 45_000_000,
     basePrice: 49_500_000,
-    lowerRate: 89.995,
+    lowerRate: 89.745,
     postedOffset: 0,
     closeOffset: 4,
     openOffset: 4,
     keywords: ["키오스크", "콘텐츠", "유지보수"],
-    summary: "전시안내 키오스크 콘텐츠와 앱 유지보수. 가온시 소재 업체로 지역이 제한됩니다.",
+    summary: "전시안내 키오스크 콘텐츠와 앱 유지보수. 대구 소재 업체로 지역이 제한됩니다.",
     scope: ["키오스크 12대 콘텐츠 갱신", "전시 안내 앱 유지보수"],
-    requirements: [license(), region(["가온시"]), smallOnly()],
+    requirements: [license(), region(["대구"]), smallOnly()],
     competition: { pastBidders: [14, 19] },
   },
   {
     id: "b15",
-    no: "R26BK00410977",
+    no: bidNo("410977"),
     ord: "000",
     title: "솔빛교육청 원격수업 지원시스템 구축",
     agency: "솔빛교육청",
@@ -550,28 +546,28 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b16",
-    no: "R26BK00413844",
+    no: bidNo("413844"),
     ord: "000",
-    title: "가람시 하수처리장 원격감시 통신설비 정비",
+    title: "가람시 하수처리장 원격감시 통신설비 유지보수 용역",
     agency: "가람시청",
     localGov: true,
-    workType: "기술용역",
+    workType: "일반용역",
     method: "qualification",
     estPrice: 130_000_000,
     basePrice: 143_000_000,
-    lowerRate: 87.995,
+    lowerRate: 89.745,
     postedOffset: -1,
     closeOffset: 5,
     openOffset: 5,
     keywords: ["통신설비", "원격감시"],
     summary: "하수처리장 원격감시 설비 통신 구간 정비. 정보통신공사업 등록이 필요합니다.",
     scope: ["원격감시 통신구간 정비", "현장 장비 점검"],
-    requirements: [license(["0036"], "정보통신공사업 [0036]"), region(["가람시"])],
+    requirements: [license(["0036"], "정보통신공사업 [0036]"), region(["경기"])],
     competition: { pastBidders: [9, 13] },
   },
   {
     id: "b17",
-    no: "R26BK00411502",
+    no: bidNo("411502"),
     ord: "000",
     title: "누리보건연구원 차세대 연구정보 통합시스템 구축",
     agency: "누리보건연구원",
@@ -594,7 +590,7 @@ export const DEMO_BIDS: Bid[] = [
   },
   {
     id: "b18",
-    no: "R26BK00414115",
+    no: bidNo("414115"),
     ord: "000",
     title: "하늬도시공사 임대주택 관리시스템 운영",
     agency: "하늬도시공사",
@@ -603,14 +599,14 @@ export const DEMO_BIDS: Bid[] = [
     method: "qualification",
     estPrice: 92_000_000,
     basePrice: 101_200_000,
-    lowerRate: 89.995,
+    lowerRate: 89.745,
     postedOffset: 0,
     closeOffset: 5,
     openOffset: 5,
     keywords: ["운영", "유지관리", "주택"],
-    summary: "임대주택 관리시스템 운영. 하늬시 소재 업체로 지역이 제한됩니다.",
+    summary: "임대주택 관리시스템 운영. 부산 소재 업체로 지역이 제한됩니다.",
     scope: ["입주자 관리 모듈 운영", "임대료 고지 연계"],
-    requirements: [license(), region(["하늬시"]), smallOnly(), directProduction("정보시스템유지관리서비스")],
+    requirements: [license(), region(["부산"]), smallOnly(), directProduction("정보시스템유지관리서비스")],
     competition: { pastBidders: [20, 24] },
   },
 ];
@@ -618,7 +614,7 @@ export const DEMO_BIDS: Bid[] = [
 export const DEMO_PRESPECS: Prespec[] = [
   {
     id: "p04",
-    no: "R26BD00031742",
+    no: preNo("031742"),
     title: "한빛도 도민참여 플랫폼 유지관리",
     agency: "한빛도청",
     estPrice: 190_000_000,
@@ -627,11 +623,11 @@ export const DEMO_PRESPECS: Prespec[] = [
     expectedNoticeOffset: 6,
     keywords: ["유지관리", "포털", "민원"],
     highlights: ["상주 인력 1명 요구", "웹 접근성 인증 유지 포함", "과업 범위에 신규 모바일 앱 1종 포함"],
-    incumbent: "㈜새길정보",
+    incumbent: "㈜새길로정보",
   },
   {
     id: "p02",
-    no: "R26BD00031518",
+    no: preNo("031518"),
     title: "가람시 스마트경로당 관리시스템 운영",
     agency: "가람시청",
     estPrice: 120_000_000,
@@ -640,11 +636,11 @@ export const DEMO_PRESPECS: Prespec[] = [
     expectedNoticeOffset: 8,
     keywords: ["운영", "유지관리"],
     highlights: ["경로당 210곳 단말 관리", "콜센터 연계 장애 접수", "중소기업자간 경쟁 예상"],
-    incumbent: "㈜새길정보",
+    incumbent: "㈜새길로정보",
   },
   {
     id: "p03",
-    no: "R26BD00031966",
+    no: preNo("031966"),
     title: "누리보건연구원 대표 누리집 개편 및 운영",
     agency: "누리보건연구원",
     estPrice: 280_000_000,
@@ -652,11 +648,11 @@ export const DEMO_PRESPECS: Prespec[] = [
     opinionOffset: 5,
     expectedNoticeOffset: 12,
     keywords: ["홈페이지", "포털", "유지관리"],
-    highlights: ["대표 누리집 전면 개편", "개편 후 10개월 운영 포함", "귀사 수행 기관(연구데이터 포털)"],
+    highlights: ["대표 누리집 전면 개편", "개편 후 10개월 운영 포함", "우리 회사 수행 기관(연구데이터 포털 구축)"],
   },
   {
     id: "p01",
-    no: "R26BD00030874",
+    no: preNo("030874"),
     title: "솔빛교육청 학사행정시스템 기능개선 및 유지관리",
     agency: "솔빛교육청",
     estPrice: 340_000_000,
@@ -668,18 +664,10 @@ export const DEMO_PRESPECS: Prespec[] = [
   },
 ];
 
-export const REGIONS = [
-  "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종",
-  "경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주",
-];
 
 export const KNOWN_LICENSES = [
   SW_LICENSE,
   { code: "0036", name: "정보통신공사업" },
 ];
 
-export const KNOWN_DP_PRODUCTS = [
-  "정보시스템유지관리서비스",
-  "소프트웨어유지및지원서비스",
-  "정보시스템개발서비스",
-];
+export const KNOWN_DP_PRODUCTS = ["정보시스템유지관리서비스", "정보시스템개발서비스"];

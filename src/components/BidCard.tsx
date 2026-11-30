@@ -1,26 +1,29 @@
 import { Bookmark, BookmarkCheck, Clock3, FilePenLine, Zap } from "lucide-react";
 import type { MatchResult, Prespec } from "../engine/types";
 import { dateFromOffset, formatWon, shortDate, daysUntil } from "../engine/format";
-import { DDay, ScoreRing, VerdictChip } from "./primitives";
-import { METHOD_LABEL } from "./labels";
+import { DDay, ScoreRing, StatusIcon, VerdictChip } from "./primitives";
+import { METHOD_SHORT } from "./labels";
 
 export function BidCard({
   match,
   watched,
   onToggleWatch,
   companyName,
+  headingLevel = 3,
 }: {
   match: MatchResult;
   watched: boolean;
   onToggleWatch: (id: string) => void;
   companyName: string;
+  headingLevel?: 3 | 4;
 }) {
-  const { bid, verdict, checks, fit, fitReasons } = match;
+  const { bid, verdict, checks, fit, fitReasons, excludedBy } = match;
   const close = dateFromOffset(bid.closeOffset);
-  const fails = checks.filter((c) => c.status === "fail");
-  const unknowns = checks.filter((c) => c.status === "unknown");
+  const passCount = checks.filter((c) => c.status === "pass").length;
+  const issues = checks.filter((c) => c.status !== "pass");
   const isIncumbent = bid.competition.incumbent?.name === companyName;
   const headingId = `bid-title-${bid.id}`;
+  const Heading = headingLevel === 4 ? "h4" : "h3";
 
   return (
     <article className={`bid-card bid-card--${verdict}`} aria-labelledby={headingId}>
@@ -37,6 +40,7 @@ export function BidCard({
           </span>
         )}
         {isIncumbent && <span className="tag tag--accent">현재 수행 중</span>}
+        {excludedBy && <span className="tag">제외 키워드로 숨김</span>}
         <span className="bid-card__spacer" />
         <span className="bid-card__due">
           <DDay date={close} />
@@ -45,56 +49,53 @@ export function BidCard({
       </div>
 
       <div className="bid-card__body">
-        <div className="bid-card__main">
-          <h3 className="bid-card__title" id={headingId}>
-            <a href={`#bid-${bid.id}`} className="stretched">
-              {bid.title}
-            </a>
-          </h3>
-          <p className="bid-card__meta">
-            <span>{bid.agency}</span>
-            <span aria-hidden="true">·</span>
-            <span>{METHOD_LABEL[bid.method]}</span>
-            <span aria-hidden="true">·</span>
-            <span className="num">추정 {formatWon(bid.estPrice)}</span>
-          </p>
-          <ul className="bid-card__reasons">
-            {verdict === "no" &&
-              fails.slice(0, 2).map((c) => (
-                <li key={c.requirement.id} className="reason reason--fail">
-                  {c.requirement.title}: {c.note}
-                </li>
-              ))}
-            {verdict === "check" &&
-              unknowns.slice(0, 2).map((c) => (
-                <li key={c.requirement.id} className="reason reason--unknown">
-                  {c.requirement.title} 확인 필요
-                </li>
-              ))}
-            {verdict !== "no" &&
-              checks
-                .filter((c) => c.status === "pass")
-                .slice(0, verdict === "go" ? 3 : 1)
-                .map((c) => (
-                  <li key={c.requirement.id} className="reason reason--pass">
-                    {c.requirement.title}
-                  </li>
-                ))}
-          </ul>
-        </div>
-        {verdict !== "no" && (
-          <div className="bid-card__score">
-            <ScoreRing value={fit} />
-            <span className="bid-card__fit">{fitReasons[0] ?? "업무 적합도"}</span>
-          </div>
-        )}
+        <Heading className="bid-card__title" id={headingId}>
+          <a href={`#bid-${bid.id}`} className="stretched">
+            {bid.title}
+          </a>
+        </Heading>
+        <p className="bid-card__meta">
+          <span>{bid.agency}</span>
+          <span aria-hidden="true">·</span>
+          <span>{METHOD_SHORT[bid.method]}</span>
+          <span aria-hidden="true">·</span>
+          <span className="num">추정 {formatWon(bid.estPrice)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="mono bid-card__no">{bid.no}</span>
+        </p>
+        <ul className="bid-card__reasons">
+          <li className="reason reason--tally">
+            <span className="reason__mark">
+              {passCount}/{checks.length}
+            </span>
+            참가자격 충족
+          </li>
+          {issues.slice(0, 2).map((c) => (
+            <li key={c.requirement.id} className={`reason reason--${c.status}`}>
+              <StatusIcon status={c.status} />
+              <span>
+                {c.status === "fail" ? c.note : `${c.requirement.title} 확인 필요`}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
+
+      {verdict !== "no" && (
+        <div className="bid-card__fit">
+          <ScoreRing value={fit} />
+          <span>
+            적합도
+            <span className="bid-card__fit-why">{fitReasons[0] ?? "업무 분야"}</span>
+          </span>
+        </div>
+      )}
 
       <button
         type="button"
         className={`watch-btn${watched ? " is-on" : ""}`}
         aria-pressed={watched}
-        aria-label={watched ? `${bid.title} 관심 공고에서 빼기` : `${bid.title} 관심 공고에 담기`}
+        aria-label={`관심 공고: ${bid.title}`}
         onClick={() => onToggleWatch(bid.id)}
       >
         {watched ? <BookmarkCheck aria-hidden="true" size={18} /> : <Bookmark aria-hidden="true" size={18} />}

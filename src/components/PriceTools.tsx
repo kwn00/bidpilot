@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { Bid } from "../engine/types";
 import { negotiationPriceScore, qualificationBand, qualificationValidity } from "../engine/pricing";
 import { formatWon, formatWonExact, median } from "../engine/format";
@@ -56,6 +56,16 @@ function RangeField({
   );
 }
 
+/** Announces a summary once the slider settles, instead of on every step. */
+function useSettled(text: string, delay = 500) {
+  const [settled, setSettled] = useState(text);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(text), delay);
+    return () => window.clearTimeout(t);
+  }, [text, delay]);
+  return settled;
+}
+
 export function NegotiationSimulator({ bid }: { bid: Bid }) {
   const ratio = bid.ratio ?? { tech: 90, price: 10 };
   const [mine, setMine] = useState(92);
@@ -65,6 +75,11 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
   const diff = myScore - rivalScore;
   const gaps = (bid.competition.techScores ?? []).map((s) => s.winner - s.runnerUp);
   const medGap = gaps.length ? median(gaps) : null;
+  const verdictText =
+    diff >= 0
+      ? `가격점수가 ${diff.toFixed(2)}점 높습니다.`
+      : `가격점수가 ${(-diff).toFixed(2)}점 낮습니다. 기술점수에서 ${(-diff).toFixed(2)}점보다 더 앞서야 종합점수 1위가 됩니다.`;
+  const settledNeg = useSettled(`우리 가격점수 ${myScore.toFixed(2)}점. ${verdictText}`);
 
   return (
     <div className="tool">
@@ -77,7 +92,7 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
           step={0.1}
           onChange={setMine}
           format={(v) => `${v.toFixed(1)}%`}
-          hint={`투찰금액 ${formatWon((bid.estPrice * mine) / 100)} (추정가격 대비)`}
+          hint={`투찰금액 ${formatWon((bid.estPrice * mine) / 100)}(부가세 제외, 추정가격 기준)`}
         />
         <RangeField
           label="경쟁사 예상 투찰률"
@@ -87,9 +102,13 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
           step={0.1}
           onChange={setRival}
           format={(v) => `${v.toFixed(1)}%`}
+          hint={`투찰금액 ${formatWon((bid.estPrice * rival) / 100)}(부가세 제외)`}
         />
       </div>
-      <div className="tool__result" aria-live="polite">
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {settledNeg}
+      </p>
+      <div className="tool__result">
         <dl className="kv kv--tight">
           <div>
             <dt>우리 가격점수</dt>
@@ -101,9 +120,7 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
           </div>
         </dl>
         <p className={`tool__verdict ${diff >= 0 ? "is-ahead" : "is-behind"}`}>
-          {diff >= 0
-            ? `가격점수에서 ${diff.toFixed(2)}점 앞섭니다.`
-            : `가격점수에서 ${(-diff).toFixed(2)}점 뒤집니다. 기술점수로 ${(-diff).toFixed(2)}점 이상 앞서야 1위를 지킬 수 있습니다.`}
+          {verdictText}
         </p>
         {medGap !== null && (
           <p className="tool__note">
@@ -111,8 +128,9 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
           </p>
         )}
         <p className="tool__fine">
-          배점 {ratio.price}점 기준, 모든 입찰이 추정가격의 80% 이상일 때의 산식(배점 × 최저입찰가 ÷ 해당입찰가)입니다. 80% 미만 구간은 다른
-          산식이 적용되어 계산하지 않습니다. 공고의 제안서 평가 기준을 함께 확인하세요.
+          가격 배점 {ratio.price}점, 모든 입찰가격이 추정가격의 80% 이상일 때의 산식(배점 × 최저입찰가격 ÷ 해당입찰가격)입니다. 80% 미만
+          구간은 다른 산식이 적용되어 계산하지 않습니다. 기술능력평가 점수가 배점의 85%({(ratio.tech * 0.85).toFixed(1)}점) 이상이어야
+          협상적격자가 됩니다. 공고의 제안서 평가 기준을 함께 확인하세요.
         </p>
       </div>
     </div>
@@ -134,6 +152,7 @@ export function QualificationCalculator({ bid }: { bid: Bid }) {
     [amount, base, rate, bid.localGov, history],
   );
   const markerRate = (amount / (base * (rate / 100))) * 100;
+  const settledQual = useSettled(`하한가 이상일 확률 ${(validity.model * 100).toFixed(1)}%`);
 
   return (
     <div className="tool">
@@ -145,6 +164,12 @@ export function QualificationCalculator({ bid }: { bid: Bid }) {
         <div>
           <dt>낙찰하한율</dt>
           <dd className="num">{rate.toFixed(3)}%</dd>
+        </div>
+        <div>
+          <dt>적용 기준</dt>
+          <dd className="kv__text">
+            {bid.localGov ? "행정안전부 지방자치단체 입찰시 낙찰자 결정기준" : "조달청 적격심사 세부기준"}
+          </dd>
         </div>
         <div>
           <dt>예정가격 범위(±{band.spread * 100}%)</dt>
@@ -171,10 +196,13 @@ export function QualificationCalculator({ bid }: { bid: Bid }) {
           step={1000}
           onChange={setAmount}
           format={(v) => formatWonExact(v)}
-          hint={`기초금액 대비 ${((amount / base) * 100).toFixed(3)}% · 이 금액은 사정률 ${markerRate.toFixed(3)}% 이하일 때 하한가 이상입니다.`}
+          hint={`기초금액 대비 ${((amount / base) * 100).toFixed(3)}%. 사정률이 ${markerRate.toFixed(3)}% 이하로 정해지면 이 금액은 하한가 이상입니다.`}
         />
       </div>
-      <div className="tool__result" aria-live="polite">
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {settledQual}
+      </p>
+      <div className="tool__result">
         <dl className="kv kv--tight">
           <div>
             <dt>하한가 이상일 확률(추첨 모형)</dt>
@@ -188,8 +216,8 @@ export function QualificationCalculator({ bid }: { bid: Bid }) {
           )}
         </dl>
         <p className="tool__fine">
-          예정가격은 복수예비가격 15개 중 4개를 추첨해 평균하므로 미리 알 수 없습니다. 이 확률은 금액이 너무 낮아 무효가 될 가능성만 보여 주며, 낙찰
-          여부는 다른 업체의 투찰과 적격심사 점수(이행실적, 경영상태 등)에 따라 달라집니다.
+          예정가격은 복수예비가격 15개 중 4개를 추첨해 평균하므로 미리 알 수 없습니다. 이 확률은 금액이 낙찰하한가보다 낮아 적격심사 대상에서 빠질
+          가능성만 보여 주며, 낙찰 여부는 다른 업체의 투찰과 적격심사 점수(이행실적, 경영상태 등)에 따라 달라집니다.
         </p>
       </div>
     </div>
