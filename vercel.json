@@ -1,26 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
   "regions": ["icn1"],
-  "functions": {
-    "app/api/jobs/collect/route.ts": {
-      "maxDuration": 300,
-      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
-    },
-    "app/api/jobs/extract/route.ts": {
-      "maxDuration": 300,
-      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
-    }
-  },
   "schedules": {
-    "g2b-collect": {
-      "schedule": "10 7,12,17,21 * * *",
-      "timezone": "Asia/Seoul",
-      "function": "api/jobs/collect"
-    },
-    "g2b-extract": {
-      "schedule": "40 7,12,17,21 * * *",
-      "timezone": "Asia/Seoul",
-      "function": "api/jobs/extract"
-    }
+    "g2b-collect": { "schedule": "10 7,12,17,21 * * *", "timezone": "Asia/Seoul", "path": "/api/jobs/collect" }
   }
 }
