@@ -1,24 +1,28 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { AdminClient } from "../supabase/admin";
+import { logOnce } from "./pg";
 
 // Discord alerts for the scheduled jobs (BIDPILOT_ALERT_WEBHOOK_URL, a
 // Discord channel webhook; Secret, Production only).
 //
-// - A failed run (an error, or a result such as "평일인데 등록 공고가 0건")
-//   posts one line. The same failure of the same job is posted once per
-//   ALERT_REPEAT_HOURS, so a Claude outage does not post every 30 minutes.
-// - The first scheduled run after each deploy posts a short "connected"
-//   line, so a new or changed webhook can be checked without waiting for a
-//   failure.
+// - A failed run (an error, a run cut off at the time limit, or a result such
+//   as "평일인데 등록 공고가 0건") posts one line. The same kind of failure of
+//   the same job is posted at most once per ALERT_REPEAT_HOURS (a sliding
+//   window), so a long outage does not post every 30 minutes.
+// - The first scheduled run of each deployment posts a short "connected" line,
+//   so a new or changed webhook can be checked without waiting for a failure.
 //
-// Dedupe uses job_claims (0004): one row per (alert key, time bucket). Without
-// the table every alert is sent. Nothing here ever throws or delays a job by
-// more than ALERT_TIMEOUT_MS, and messages never contain secrets (job
-// messages are written without them; see JobResult in schedule.ts).
+// Dedupe uses job_claims (0004): one row per alert key, whose claimed_at is
+// moved forward when the alert is posted again. If the table cannot be read,
+// failures fall back to a per-instance memory and the "connected" line is
+// skipped. Nothing here throws, each database call is bounded by DB_TIMEOUT_MS
+// and the Discord call by ALERT_TIMEOUT_MS, and messages never contain secrets
+// (job messages are written without them; see JobResult in schedule.ts).
 
 export const ALERT_REPEAT_HOURS = 6;
 const ALERT_TIMEOUT_MS = 5_000;
+const DB_TIMEOUT_MS = 2_000;
 const DISCORD_LIMIT = 1_900;
 
 /** The webhook URL when it is a Discord webhook over https, else null (never log the URL: it is a secret). */
@@ -28,10 +32,12 @@ export function alertWebhookUrl(env: { [key: string]: string | undefined } = pro
   try {
     const u = new URL(raw);
     const discordHost = /^(?:canary\.|ptb\.)?discord(?:app)?\.com$/.test(u.hostname);
-    return u.protocol === "https:" && discordHost && u.pathname.startsWith("/api/webhooks/") ? u.toString() : null;
+    if (u.protocol === "https:" && discordHost && /^\/api\/(?:v\d+\/)?webhooks\//.test(u.pathname)) return u.toString();
   } catch {
-    return null;
+    // fall through
   }
+  logOnce("alert-url-invalid", "[alert] BIDPILOT_ALERT_WEBHOOK_URL is set but is not an https Discord webhook URL; alerts are off");
+  return null;
 }
 
 export interface NotifyDeps {
@@ -64,44 +70,79 @@ export async function postAlert(text: string, deps: NotifyDeps = {}): Promise<bo
   }
 }
 
-/** True the first time `key` is claimed (job_claims); also true when the claim cannot be checked. */
-async function firstTime(db: AdminClient | null | undefined, key: string): Promise<boolean> {
-  if (!db) return true;
+type Claim = "post" | "skip" | "unchecked";
+
+/**
+ * Whether the alert `key` may be posted now. "post": first time, or the last
+ * post was at least `windowMs` ago (claimed_at is moved to now). "skip": posted
+ * within the window. "unchecked": job_claims could not be used.
+ */
+async function claimAlert(db: AdminClient | null | undefined, key: string, now: number, windowMs: number | null): Promise<Claim> {
+  if (!db) return "unchecked";
   try {
-    const { data, error } = await db
+    const inserted = await db
       .from("job_claims")
-      .upsert({ job: "alert", execution_id: key }, { onConflict: "job,execution_id", ignoreDuplicates: true })
-      .select("job");
-    if (error) return true;
-    return Boolean(data && data.length > 0);
+      .upsert({ job: "alert", execution_id: key, claimed_at: new Date(now).toISOString() }, { onConflict: "job,execution_id", ignoreDuplicates: true })
+      .select("job")
+      .abortSignal(AbortSignal.timeout(DB_TIMEOUT_MS));
+    if (inserted.error) return "unchecked";
+    if (inserted.data && inserted.data.length > 0) return "post";
+    if (windowMs === null) return "skip";
+    const moved = await db
+      .from("job_claims")
+      .update({ claimed_at: new Date(now).toISOString() })
+      .eq("job", "alert")
+      .eq("execution_id", key)
+      .lt("claimed_at", new Date(now - windowMs).toISOString())
+      .select("job")
+      .abortSignal(AbortSignal.timeout(DB_TIMEOUT_MS));
+    if (moved.error) return "unchecked";
+    return moved.data && moved.data.length > 0 ? "post" : "skip";
   } catch {
-    return true;
+    return "unchecked";
   }
 }
 
+/** Per-instance fallback when job_claims cannot be used: key → last post (ms). */
+const postedHere = new Map<string, number>();
+
 const shortHash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-/** A failed run: posted once per job, failure text and ALERT_REPEAT_HOURS window. */
+/** A failed run: posted at most once per job and kind of failure per ALERT_REPEAT_HOURS. */
 export async function alertJobFailure(job: string, message: string, deps: NotifyDeps = {}): Promise<boolean> {
   if (!alertWebhookUrl(deps.env)) return false;
   const now = (deps.now ?? Date.now)();
+  const windowMs = ALERT_REPEAT_HOURS * 3_600_000;
   // Numbers (counts, seconds, ids) change from run to run; the same kind of failure should match.
   const kind = message.replace(/\d+/g, "#").slice(0, 300);
-  const bucket = Math.floor(now / (ALERT_REPEAT_HOURS * 3_600_000));
-  if (!(await firstTime(deps.db, `${job}:${shortHash(kind)}:${bucket}`))) return false;
+  const key = `${job}:${shortHash(kind)}`;
+  const claim = await claimAlert(deps.db, key, now, windowMs);
+  if (claim === "skip") return false;
+  if (claim === "unchecked") {
+    logOnce("alert-dedupe-unchecked", "[alert] job_claims unavailable; repeat alerts are limited per instance only");
+    const last = postedHere.get(key);
+    if (last !== undefined && now - last < windowMs) return false;
+    postedHere.set(key, now);
+  }
   const label = job === "collect" ? "공고 수집" : job === "extract" ? "첨부 분석" : job;
   return postAlert(
-    `⚠️ **[입찰파일럿] ${label} 실패**\n${message}\n_같은 실패는 ${ALERT_REPEAT_HOURS}시간 동안 다시 알리지 않아요. 자세한 기록은 Supabase collection_runs 테이블에 있어요._`,
+    `⚠️ **[입찰파일럿] ${label} 실패**\n${message}\n_같은 실패는 ${ALERT_REPEAT_HOURS}시간 안에 다시 알리지 않아요. 자세한 기록은 Supabase collection_runs 테이블에 있어요._`,
     deps,
   );
 }
 
-/** Once per deployment: confirms the webhook works and that schedules run on the new deploy. */
+/** Once per deployment: confirms the webhook works and that schedules run on this deploy. */
 export async function announceDeployment(deps: NotifyDeps = {}): Promise<boolean> {
   if (!alertWebhookUrl(deps.env)) return false;
   const env = deps.env ?? process.env;
   const deployment = env.VERCEL_DEPLOYMENT_ID ?? env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? "local";
-  if (!(await firstTime(deps.db, `hello:${deployment}`))) return false;
-  const commit = env.VERCEL_GIT_COMMIT_SHA ? ` (${env.VERCEL_GIT_COMMIT_SHA.slice(0, 7)})` : "";
-  return postAlert(`✅ **[입찰파일럿]** 새 배포${commit} 이후 첫 정기 작업이 실행됐어요. 실패 알림이 이 채널로 옵니다.`, deps);
+  // Posted only when the claim is certain: without job_claims it would repeat on every run.
+  if ((await claimAlert(deps.db, `hello:${deployment}`, (deps.now ?? Date.now)(), null)) !== "post") return false;
+  const commit = env.VERCEL_GIT_COMMIT_SHA ? ` (배포 ${env.VERCEL_GIT_COMMIT_SHA.slice(0, 7)})` : "";
+  return postAlert(`✅ **[입찰파일럿]** 정기 작업이 실행 중이고 실패 알림이 이 채널로 연결되어 있어요${commit}.`, deps);
+}
+
+/** For tests: forget the per-instance fallback memory. */
+export function resetAlertMemory(): void {
+  postedHere.clear();
 }

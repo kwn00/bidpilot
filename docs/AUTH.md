@@ -33,7 +33,7 @@
 - 대시보드 설정만 끄고 `BIDPILOT_SIGNUPS`를 `open`으로 두면, 없는 주소에는 "초대받은 이메일 주소로만…"이, 있는 주소에는 "보냈어요"가 나와서 가입 여부가 드러납니다. 두 설정을 함께 바꾸세요.
 - 가입이 열려 있는 동안에는 가입한 지 7일이 안 된 계정의 Claude 하루 호출이 `BIDPILOT_AI_NEW_ACCOUNT_DAILY_LIMIT`(기본 5회)로 제한됩니다([`SETUP.md`](SETUP.md) 3장).
 - 고객은 **Authentication → Users → Invite user**로 초대합니다.
-- 대시보드 초대 메일의 기본 링크는 서버가 읽을 수 없는 형식(주소의 `#` 뒤 토큰)으로 도착해 바로 로그인되지 않습니다. **Invite user** 템플릿의 링크를 `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=invite`로 바꾸거나, 초대한 고객에게 `/login`에서 같은 주소로 로그인 링크를 받으라고 안내하세요.
+- 대시보드 초대 메일의 기본 링크는 서버가 읽을 수 없는 형식(주소의 `#` 뒤 토큰)으로 도착해 바로 로그인되지 않습니다. **Invite user** 템플릿의 링크를 `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=invite`로 바꾸거나, 초대한 고객에게 `/login`에서 같은 주소로 로그인 코드를 받으라고 안내하세요.
 
 ## 4. 메일 템플릿: 6자리 코드 (필수)
 
@@ -51,7 +51,7 @@ Supabase 기본 템플릿에는 코드가 없고 링크만 있습니다. 그 링
 - 템플릿에 링크(`{{ .ConfirmationURL }}`이나 `token_hash` 링크)를 함께 넣지 마세요. 코드와 링크는 같은 일회용 토큰이라, 메일 검사기가 링크를 열면 코드도 함께 쓸 수 없게 됩니다.
 - **Authentication → Sign In / Providers → Email**의 Email OTP Length는 기본값 6을 그대로 둡니다. 앱은 6~10자리를 받지만 화면 문구는 6자리 기준입니다. Email OTP Expiration(기본 3600초)을 바꾸면 `app/login/LoginForm.tsx`의 "1시간" 문구도 고치세요.
 - 틀린 코드, 만료된 코드, 가입하지 않은 주소는 화면에서 같은 문구로 답합니다.
-- **Authentication → Rate Limits**에서 **IP address forwarding**을 켜세요. 앱은 로그인 요청에 방문자 IP를 실어 보내는데(`lib/supabase/auth-client.ts`, 비밀 키 필요), 이 설정이 꺼져 있으면 Supabase가 모든 방문자를 서버 IP 하나로 세서, 누군가 틀린 코드를 계속 넣으면 모두의 로그인이 잠시 막힐 수 있습니다.
+- **Authentication → Rate Limits**에서 **IP address forwarding**을 켜세요. 앱은 로그인 요청에 방문자 IP를 실어 보내는데(`lib/supabase/auth-client.ts`), 이 기능은 `SUPABASE_SECRET_KEY`가 **새 형식 비밀 키(`sb_secret_…`)일 때만** 동작합니다(예전 `eyJ…` service_role 키면 앱이 전달하지 않고 로그에 한 번 알립니다). 설정이 꺼져 있거나 키가 예전 형식이면 Supabase가 모든 방문자를 서버 IP 하나로 세서, 누군가 틀린 코드를 계속 넣으면 모두의 로그인이 잠시 막힐 수 있습니다.
 - `/auth/callback`은 초대 메일(3장의 Invite user 템플릿)과 예전 형식의 링크를 처리합니다.
 
 ## 5. 데이터베이스

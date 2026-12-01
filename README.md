@@ -40,7 +40,7 @@ npm run dev
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | 공개 | Supabase 프로젝트 주소 |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | 공개 | Supabase publishable 키(RLS 적용) |
-| `SUPABASE_SECRET_KEY` | 서버 전용 | 수집·추출 작업의 쓰기(RLS 우회) |
+| `SUPABASE_SECRET_KEY` | 서버 전용 | 수집·추출 작업의 쓰기(RLS 우회), Claude 사용 횟수 집계, 로그인 요청에 방문자 IP 전달(`sb_secret_…` 키일 때) |
 | `DATA_GO_KR_SERVICE_KEY` | 서버 전용 | 공공데이터포털 서비스키(Decoding 키) |
 | `ANTHROPIC_API_KEY` | 서버 전용 | 첨부 문서 자격요건 추출, 초안 다듬기 |
 | `CRON_SECRET` | 서버 전용 | 정기 작업 주소 잠금. Vercel이 일정 호출마다 `Authorization: Bearer` 헤더로 보내고, 없으면 작업 주소는 503으로 답하고 아무것도 실행하지 않음 |

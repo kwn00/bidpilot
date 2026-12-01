@@ -7,7 +7,9 @@ import { supabaseUrl } from "./env";
 // SUPABASE_SECRET_KEY bypasses row level security: use it only in scheduled
 // jobs and scripts, never in code that runs for a visitor's request (pages,
 // layouts, server actions), and never log or send its value anywhere.
-// The one exception is lib/ai/usage.ts: the Claude routes call only the
+// Two exceptions. lib/supabase/auth-client.ts uses the key only for Supabase
+// Auth sign-in calls (to forward the visitor's IP), never for data. And
+// lib/ai/usage.ts: the Claude routes call only the
 // consume_ai_call() function with it, after the user is authenticated, because
 // that function is executable by the service role alone (0003_ai_usage.sql).
 // Visitor-facing reads use lib/supabase/server.ts instead, under RLS.

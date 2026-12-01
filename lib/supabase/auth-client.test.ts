@@ -50,6 +50,17 @@ describe("createAuthClient", () => {
     expect(createServerClient).not.toHaveBeenCalled();
   });
 
+  it("does not use a legacy service_role key for forwarding", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://x.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test");
+    vi.stubEnv("SUPABASE_SECRET_KEY", "eyJhbGciOiJIUzI1NiJ9.legacy.jwt");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await createAuthClient("203.0.113.5")).toEqual({ fallback: true });
+    expect(createServerClient).not.toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("eyJ");
+    warn.mockRestore();
+  });
+
   it("is null when Supabase is not configured", async () => {
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
     expect(await createAuthClient("203.0.113.5")).toBeNull();

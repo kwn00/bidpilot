@@ -60,6 +60,9 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
   // Results the visitor left with "다른 주소로…": they stay closed until a new result arrives.
   const [closedEmail, setClosedEmail] = useState<LoginState | null>(null);
   const [closedCode, setClosedCode] = useState<CodeState | null>(null);
+  // The address of the code step the visitor last left: a resend to it within a
+  // minute keeps the earlier code (actions.ts, resend_of).
+  const [lastCodeEmail, setLastCodeEmail] = useState("");
 
   const sentEmail = state.status === "sent" && closedEmail !== state ? state.email : null;
   const codeErrorEmail = codeState.status === "error" && codeState.email && closedCode !== codeState ? codeState.email : null;
@@ -91,6 +94,7 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
   }, [initialError]);
 
   const backToEmail = () => {
+    if (codeEmail) setLastCodeEmail(codeEmail);
     setClosedEmail(state);
     setClosedCode(codeState);
     setCodeFor(null);
@@ -121,6 +125,8 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
           action={codeAction}
           pending={codePending}
           inputRef={codeRef}
+          onSubmitted={forgetPending}
+          onFailed={rememberPending}
         />
         <ul className={styles.notes}>
           <li>휴대폰에서 메일을 열고 이 화면에 숫자만 입력해도 돼요.</li>
@@ -153,6 +159,7 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
   return (
     <form action={emailAction} className={styles.card} noValidate aria-busy={emailPending}>
       <input type="hidden" name="next" value={next} />
+      <input type="hidden" name="resend_of" value={lastCodeEmail} />
       <div className="field">
         <label htmlFor="login-email" className="field__label">
           업무용 이메일
@@ -201,9 +208,11 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
           type="button"
           className={`link-btn ${styles.again}`}
           onClick={() => {
-            const typed = emailRef.current?.value.trim() ?? "";
-            if (!typed.includes("@")) {
-              setHint("코드를 받은 이메일 주소를 먼저 입력해 주세요.");
+            const input = emailRef.current;
+            const typed = input?.value.trim() ?? "";
+            // The same check the browser uses for type="email" (the form is noValidate).
+            if (!typed || !input?.validity.valid) {
+              setHint("코드를 받은 이메일 주소를 정확히 입력해 주세요.");
               emailRef.current?.focus();
               return;
             }
@@ -232,6 +241,8 @@ function CodeForm({
   action,
   pending,
   inputRef,
+  onSubmitted,
+  onFailed,
 }: {
   email: string;
   next: string;
@@ -239,6 +250,10 @@ function CodeForm({
   action: (formData: FormData) => void;
   pending: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
+  /** The saved address is dropped when a code is sent for checking (success redirects away)… */
+  onSubmitted: () => void;
+  /** …and saved again when the check fails, so a reload still returns to this step. */
+  onFailed: (email: string) => void;
 }) {
   const error = state.status === "error" ? state.error : null;
   const seen = useRef(state);
@@ -246,13 +261,14 @@ function CodeForm({
     if (seen.current === state) return;
     seen.current = state;
     if (state.status === "error") {
+      if (state.email) onFailed(state.email);
       inputRef.current?.focus();
       inputRef.current?.select();
     }
-  }, [state, inputRef]);
+  }, [state, inputRef, onFailed]);
 
   return (
-    <form action={action} className={styles.codeForm} noValidate aria-busy={pending}>
+    <form action={action} onSubmit={onSubmitted} className={styles.codeForm} noValidate aria-busy={pending}>
       <input type="hidden" name="email" value={email} />
       <input type="hidden" name="next" value={next} />
       <div className="field">

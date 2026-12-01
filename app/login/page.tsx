@@ -9,7 +9,7 @@ import { LoginForm } from "./LoginForm";
 import { signupsOpen } from "./signups";
 import styles from "./login.module.css";
 
-// 로그인: email magic link (Supabase Auth). Signing in is optional: every page
+// 로그인: a 6-digit code sent by email (Supabase Auth OTP). Signing in is optional: every page
 // works for visitors, and sign-in only moves the profile and watchlist from
 // this browser to the account.
 

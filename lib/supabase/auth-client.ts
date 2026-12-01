@@ -30,11 +30,22 @@ export function visitorIp(h: Headers): string | null {
   return /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : null;
 }
 
+let legacyLogged = false;
+
 export async function createAuthClient(ip: string | null): Promise<ServerClient | null> {
   const env = publicSupabaseEnv();
   if (!env) return null;
   const secret = process.env.SUPABASE_SECRET_KEY?.trim();
   if (!secret || !ip) return createClient();
+  // Supabase honours Sb-Forwarded-For only with the new secret keys; a legacy
+  // service_role JWT would just send service-role credentials for nothing.
+  if (!secret.startsWith("sb_secret_")) {
+    if (!legacyLogged) {
+      legacyLogged = true;
+      console.warn("[auth] SUPABASE_SECRET_KEY is not an sb_secret_ key; visitor IPs are not forwarded to Supabase Auth");
+    }
+    return createClient();
+  }
   const cookieStore = await cookies();
   return createServerClient<AppDatabase>(env.url, secret, {
     cookies: {

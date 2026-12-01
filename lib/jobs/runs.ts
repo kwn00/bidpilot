@@ -2,6 +2,7 @@
 
 import type { AdminClient } from "../supabase/admin";
 import type { CollectionRunUpdate } from "../db/types";
+import { alertJobFailure } from "./notify";
 import { isCheckViolation, logOnce } from "./pg";
 
 /** A run row still "running" after this long was cut off (the function limit is 5 minutes). */
@@ -28,7 +29,11 @@ export async function expireStaleRuns(db: AdminClient, job: string, log: (line: 
       return 0;
     }
     const n = data?.length ?? 0;
-    if (n > 0) log(`[${job}] closed ${n} run row(s) left "running" for over ${STALE_RUN_MINUTES} minutes`);
+    if (n > 0) {
+      log(`[${job}] closed ${n} run row(s) left "running" for over ${STALE_RUN_MINUTES} minutes`);
+      // A run killed at the function limit never reaches the job route's catch, so alert here.
+      await alertJobFailure(job, `${STALE_RUN_NOTE}: 이전 실행이 ${STALE_RUN_MINUTES}분 안에 끝나지 않았어요(함수 시간 제한).`, { db });
+    }
     return n;
   } catch (err) {
     log(`[${job}] could not close stale run rows: ${err instanceof Error ? err.message : String(err)}`);

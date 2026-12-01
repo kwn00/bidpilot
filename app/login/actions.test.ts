@@ -115,7 +115,7 @@ describe("requestMagicLink", () => {
     signInWithOtp.mockResolvedValueOnce({ error: unreachable });
     expect((await closedRequest("member@example.com")).state).toMatchObject({ status: "error", error: expect.stringContaining("연결하지 못했어요") });
     signInWithOtp.mockResolvedValueOnce({ error: apiError(429, "over_request_rate_limit", "Request rate limit reached") });
-    expect((await closedRequest("member@example.com")).state).toMatchObject({ status: "error", error: expect.stringContaining("너무 자주") });
+    expect((await closedRequest("member@example.com")).state).toMatchObject({ status: "error", error: expect.stringContaining("보낼 수 없어요") });
   });
 
   it("takes the same minimum time for every answer while sign-ups are closed", async () => {
@@ -138,7 +138,7 @@ describe("requestMagicLink", () => {
     vi.useFakeTimers();
     signInWithOtp.mockResolvedValue({ error: apiError(429, "over_email_send_rate_limit", "rate") });
     const r = await requestMagicLink({ status: "idle", email: "" }, form("member@example.com"));
-    expect(r).toMatchObject({ status: "error", error: expect.stringContaining("너무 자주") });
+    expect(r).toMatchObject({ status: "error", error: expect.stringContaining("보낼 수 없어요") });
   });
 
   it("answers a malformed address at once, in either mode", async () => {
@@ -256,5 +256,28 @@ describe("sign-in code details", () => {
     // A first request (nothing sent before) or another address: the error is shown.
     expect((await requestMagicLink({ status: "idle", email: "" }, form("a@example.com"))).status).toBe("error");
     expect((await requestMagicLink(sent, form("b@example.com"))).status).toBe("error");
+  });
+});
+
+describe("sign-in edge cases from the pre-ship review", () => {
+  const idle = { status: "idle" as const };
+
+  it("keeps the code step open with a message when the address is malformed", async () => {
+    const f = new FormData();
+    f.set("email", "name@company,co.kr");
+    f.set("code", "123456");
+    f.set("next", "/");
+    expect(await verifyLoginCode(idle, f)).toMatchObject({ status: "error", email: "name@company,co.kr", code: "123456", error: expect.stringContaining("이메일") });
+    expect(verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("treats a resend for the code step just left (resend_of) like a same-page resend", async () => {
+    signInWithOtp.mockResolvedValue({ error: apiError(429, "over_email_send_rate_limit") });
+    const f = form("a@example.com");
+    f.set("resend_of", "a@example.com");
+    expect(await requestMagicLink({ status: "idle", email: "" }, f)).toMatchObject({ status: "sent", notice: expect.stringContaining("1분") });
+    const g = form("a@example.com");
+    g.set("resend_of", "b@example.com");
+    expect((await requestMagicLink({ status: "idle", email: "" }, g)).status).toBe("error");
   });
 });

@@ -3,7 +3,7 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { createAuthClient, visitorIp } from "@/lib/supabase/auth-client";
 import { safeNextPath } from "@/lib/supabase/redirect";
 
-// Where the magic link lands. Two link shapes are accepted:
+// Where email links land (invites, older sign-in links). Two link shapes are accepted:
 // - ?code=... (PKCE, the default): exchanged with the code verifier cookie that
 //   app/login/actions.ts set in this browser when the link was requested.
 // - ?token_hash=...&type=email|invite: works in any browser (the Invite user

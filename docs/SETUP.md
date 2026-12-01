@@ -35,7 +35,7 @@ Supabase 대시보드 → **Authentication → URL Configuration**에서 설정�
 | | `https://<프로젝트>-*-<팀 슬러그>.vercel.app/auth/callback**` (미리보기 배포에서도 로그인하려면) |
 | | `http://localhost:3000/auth/callback**` (로컬 개발을 할 때만) |
 
-- 끝의 `**`를 빼면 안 됩니다. 로그인 링크에는 `?next=...`가 붙는데, Supabase는 쿼리 문자열까지 비교합니다.
+- 끝의 `**`를 빼면 안 됩니다. 초대 메일 등의 링크는 `/auth/callback?next=...`로 돌아오는데, Supabase는 쿼리 문자열까지 비교합니다. (로그인 자체는 메일의 6자리 코드로 합니다.)
 - **메일 템플릿을 바꿔야 6자리 코드 로그인이 됩니다.** [`docs/AUTH.md`](AUTH.md) 4장의 템플릿을 **Magic Link**와 **Confirm signup**에 넣으세요. 바꾸지 않으면 메일에 코드가 없고, 링크는 요청한 브라우저에서만 열립니다.
 - 파일럿 고객을 초대하기 전에 [`docs/AUTH.md`](AUTH.md) 2장(자체 SMTP와 발송 한도)과 3장(초대한 사람만 가입)을 마치세요. Supabase 기본 메일은 시간당 몇 통만 보내고, 팀 구성원 주소로만 보냅니다.
 
@@ -60,7 +60,7 @@ Supabase 대시보드 → **Authentication → URL Configuration**에서 설정�
 | `BIDPILOT_AI_DAILY_LIMIT` | `20` | 로그인 사용자 한 명이 하루(한국 시간)에 Claude 초안·품의서 다듬기를 부를 수 있는 횟수(1~1000) |
 | `BIDPILOT_AI_NEW_ACCOUNT_DAILY_LIMIT` | `5` | 가입한 지 7일이 안 된 계정의 하루 호출 횟수(1~1000, `BIDPILOT_AI_DAILY_LIMIT`보다 크면 그 값). 새로 만든 계정 몇 개가 서비스 전체 한도를 다 써 버리지 못하게 합니다 |
 | `BIDPILOT_AI_GLOBAL_DAILY_LIMIT` | `200` | 모든 사용자를 합친 하루(한국 시간) Claude 초안·품의서 호출 상한(1~100000). 넘으면 "오늘 서비스 전체 사용 한도에 도달했어요"가 표시됩니다. 가입이 열려 있으면 다른 사람의 계정도 이 한도를 함께 쓰므로, 운영에서는 `BIDPILOT_SIGNUPS=closed`를 권합니다 |
-| `BIDPILOT_SIGNUPS` | `open` | `closed`로 두면 이미 계정이 있는 주소(Supabase에서 초대한 주소)만 로그인 링크를 받습니다. 다른 값도 `closed`로 취급합니다. [`docs/AUTH.md`](AUTH.md) 3장 |
+| `BIDPILOT_SIGNUPS` | `open` | `closed`로 두면 이미 계정이 있는 주소(Supabase에서 초대한 주소)만 로그인 코드를 받습니다. 다른 값도 `closed`로 취급합니다. [`docs/AUTH.md`](AUTH.md) 3장 |
 | `BIDPILOT_ALERT_WEBHOOK_URL` | (없음) | **Secret 유형, Production만.** Discord 채널 웹후크 주소. 정기 작업이 실패하면 이 채널로 한 줄 알림이 옵니다(같은 실패는 6시간에 한 번). 새로 배포한 뒤 첫 정기 작업이 돌면 "연결됐다"는 확인 메시지가 한 번 옵니다. 만드는 법: Discord 서버 설정 → 연동(Integrations) → 웹후크 → 새 웹후크 → 알림 받을 채널 선택 → 웹후크 URL 복사 |
 | `BIDPILOT_WRITE_MODEL` | `claude-sonnet-5-5` | 초안·품의서 문장 모델 |
 | `BIDPILOT_EXTRACT_MODEL` | `claude-haiku-5-5` | 첨부 문서 자격요건 추출 모델 |

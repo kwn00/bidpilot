@@ -42,7 +42,7 @@ const codeSchema = z.string().regex(/^\d{6,10}$/);
 
 const MSG = {
   invalidEmail: "이메일 주소를 확인해 주세요.",
-  tooOften: "메일을 너무 자주 요청했어요. 1분쯤 뒤에 다시 시도해 주세요.",
+  tooOften: "지금은 로그인 메일을 보낼 수 없어요. 잠시 뒤 다시 시도해 주세요. 이미 받은 코드가 있으면 \"이미 받은 코드가 있어요\"를 눌러 입력하세요.",
   notAuthorized: "이 주소로는 아직 로그인 메일을 보낼 수 없어요. 관리자에게 문의해 주세요.",
   inviteOnly: "초대받은 이메일 주소로만 로그인할 수 있어요. 주소를 확인하거나 관리자에게 문의해 주세요.",
   emailOff: "지금은 이메일 로그인을 쓸 수 없어요. 관리자에게 문의해 주세요.",
@@ -153,7 +153,7 @@ export async function requestMagicLink(prev: LoginState, formData: FormData): Pr
     // (the page says to ask for an invitation when no mail arrives).
     let state: LoginState = { status: "sent", email: parsed.data };
     if (error) {
-      console.info("[auth] magic link not sent (sign-ups closed):", codeOf(error));
+      console.info("[auth] sign-in mail not sent (sign-ups closed):", codeOf(error));
       if (sameForEveryAddress(error)) state = { status: "error", email: shown, error: messageFor(error) };
     }
     await padFrom(startedAt, CLOSED_MIN_MS);
@@ -162,12 +162,17 @@ export async function requestMagicLink(prev: LoginState, formData: FormData): Pr
 
   if (error) {
     // The code only: never the address.
-    console.warn("[auth] magic link not sent:", codeOf(error));
+    console.warn("[auth] sign-in mail not sent:", codeOf(error));
     // Asked again for the address just sent to: Supabase refuses a new mail
     // within its resend interval, but the code already sent still works, so
     // stay on the code step. Only after a "sent" for the same address: the
     // same error code also means the project-wide mail cap, when nothing went out.
-    if (isAuthApiError(error) && error.code === "over_email_send_rate_limit" && prev.status === "sent" && prev.email === parsed.data) {
+    // `resend_of`: the address whose code step the visitor just left (kept on the
+    // client across reloads); it only changes which message is shown.
+    const resendRaw = formData.get("resend_of");
+    const resendOf = typeof resendRaw === "string" ? resendRaw.trim() : "";
+    const sameAsLast = (prev.status === "sent" && prev.email === parsed.data) || resendOf === parsed.data;
+    if (isAuthApiError(error) && error.code === "over_email_send_rate_limit" && sameAsLast) {
       return { status: "sent", email: parsed.data, notice: MSG.resendWait };
     }
     return { status: "error", email: shown, error: messageFor(error) };
@@ -202,11 +207,13 @@ function codeMessageFor(error: unknown): string {
  */
 export async function verifyLoginCode(_prev: CodeState, formData: FormData): Promise<CodeState> {
   const rawEmail = formData.get("email");
-  const email = emailSchema.safeParse(typeof rawEmail === "string" ? rawEmail.trim() : "");
+  const typedEmail = typeof rawEmail === "string" ? rawEmail.trim().slice(0, 254) : "";
+  const email = emailSchema.safeParse(typedEmail);
   const rawCode = formData.get("code");
   const typed = typeof rawCode === "string" ? normalizeCode(rawCode).slice(0, 12) : "";
   const code = codeSchema.safeParse(typed);
-  if (!email.success) return { status: "error", error: MSG.invalidEmail };
+  // Echoed back so the code step stays open with the message (and the digits).
+  if (!email.success) return { status: "error", email: typedEmail, code: typed, error: MSG.invalidEmail };
   const back = { email: email.data, code: typed };
   if (!code.success) return { status: "error", ...back, error: MSG.codeFormat };
 

@@ -1,6 +1,6 @@
 import "server-only";
 
-// BIDPILOT_SIGNUPS: whether the magic link may create a new account.
+// BIDPILOT_SIGNUPS: whether asking for a sign-in code may create a new account.
 //   open (default, or unset): any address can sign up.
 //   closed: only addresses that already have an account (invited in the
 //           Supabase dashboard) get a link. Any other value also means closed,
