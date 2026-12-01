@@ -5,6 +5,7 @@ import { getDataSource, supabaseConfigured } from "@/lib/data";
 import type { Viewer } from "@/lib/data/source";
 import { demoProfile } from "@/lib/demo";
 import { AppShell } from "@/components/AppShell";
+import { WebAnalytics } from "@/components/WebAnalytics";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -70,6 +71,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         >
           {children}
         </AppShell>
+        <WebAnalytics />
       </body>
     </html>
   );

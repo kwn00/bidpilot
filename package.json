@@ -17,6 +17,7 @@
     "@anthropic-ai/sdk": "1.14.0",
     "@supabase/ssr": "0.12.7",
     "@supabase/supabase-js": "2.119.2",
+    "@vercel/analytics": "2.0.1",
     "@vercel/schedules": "0.0.3",
     "fast-xml-parser": "5.12.1",
     "hwp-convert": "1.13.0",
