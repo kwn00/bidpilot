@@ -46,8 +46,15 @@ describe("draftPrompt", () => {
     expect(facts.우리회사.공통참가자격확인).toEqual([
       "입찰참가자격 등록: 확인함",
       "입찰 참가 제한 사유 없음: [확인 필요]",
-      "대기업·상호출자제한기업집단 아님: [확인 필요]",
+      "대기업·중견기업·상호출자제한기업집단 아님: [확인 필요]",
     ]);
+  });
+
+  it("does not tell Claude a 중견·대기업 profile confirmed it is not a 대기업", () => {
+    const bid = byMethod("negotiation");
+    const large = { ...profile, size: "large" as const, declarations: ["conglomerate" as const] };
+    const facts = JSON.parse(draftPrompt(matchBid(bid, large, NOW), large).user.split("사실(JSON):\n")[1]);
+    expect(facts.우리회사.공통참가자격확인).toContain("대기업·중견기업·상호출자제한기업집단 아님: [확인 필요]");
   });
 
   it("names other contract methods as published", () => {

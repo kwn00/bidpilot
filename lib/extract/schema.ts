@@ -118,6 +118,12 @@ export interface ValidationResult {
 const manual = (reason: string): RequirementRule => ({ type: "manual", reason: line(reason).slice(0, LIMITS.reason) || "공고문에서 확인 필요" });
 
 /**
+ * Wording of limits that depend on the ordering agency (이해충돌방지법 수의계약 제한,
+ * 수의계약 배제사유, ties to its officials or 지방의원): never settled from the profile.
+ */
+const AGENCY_SPECIFIC = /이해\s*충돌|배제\s*사유|친족|가족|지방\s*의원/;
+
+/**
  * The model's rule in the exact shape the engine compares, or a manual rule
  * when a value would make the engine answer wrongly (e.g. 업종 names instead
  * of codes would turn every profile into 미충족).
@@ -231,7 +237,12 @@ export function validateExtraction(value: unknown, documents: readonly string[])
       out.dropped++;
       continue;
     }
-    const { rule, downgraded } = normalizeRule(item.data.rule);
+    let { rule, downgraded } = normalizeRule(item.data.rule);
+    if (rule.type === "general" && rule.clause === "disqualification" && AGENCY_SPECIFIC.test(quote)) {
+      // The prompt keeps these manual; filed under the profile-wide clause, one would pass from the profile.
+      rule = manual("발주기관과의 관계에 따라 달라지는 수의계약 제한. 해당 여부를 공고문에서 확인");
+      downgraded = true;
+    }
     if (downgraded) out.downgraded++;
     out.requirements.push({
       title,

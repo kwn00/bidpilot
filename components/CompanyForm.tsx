@@ -433,7 +433,7 @@ export function CompanyForm({
             <legend className="fieldset__legend">공통 참가자격 확인</legend>
             <p id="declare-hint" className="field__hint">
               거의 모든 공고에 들어가는 조항입니다. 우리 회사에 해당하는 것을 한 번 체크하면 모든 공고의 판정에 적용되고, 체크하지 않은 조항은
-              공고마다 확인필요로 남습니다.
+              공고마다 확인필요로 남습니다. 발주기관과의 관계에 따라 달라지는 수의계약 제한은 체크와 상관없이 공고마다 확인합니다.
             </p>
             <ul className="declare-list">
               {DECLARATIONS.map((d) => (
@@ -452,6 +452,11 @@ export function CompanyForm({
                     />
                     <span>{DECLARATION_LABEL[d]}</span>
                   </label>
+                  {d === "conglomerate" && draft.size === "large" && (
+                    <p className="field__hint declare__note">
+                      기업 규모가 {SIZE_LABEL.large}이면 이 항목과 상관없이 대기업 참여 제한은 공고마다 확인필요로 남습니다.
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

@@ -2563,6 +2563,9 @@ select.input {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.declare__note {
+  margin: 4px 0 0 40px;
+}
 .records {
   display: grid;
   gap: 10px;

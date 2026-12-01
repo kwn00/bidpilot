@@ -304,6 +304,20 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
     expect(html).toContain("나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.");
   });
 
+  it("says under the 대기업 box that a 중견·대기업 profile is checked notice by notice", () => {
+    const large = { ...profile, size: "large" as const, declarations: ["conglomerate" as const] };
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile: large, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain("이 항목과 상관없이 대기업 참여 제한은 공고마다 확인필요로 남습니다.");
+  });
+
   it("a new account starts from the demo company with every box unticked", () => {
     const html = renderToString(
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>

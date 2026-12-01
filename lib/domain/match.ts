@@ -85,16 +85,28 @@ export const DECLARATIONS = ["registration", "disqualification", "conglomerate"]
 /** The profile checkbox sentence for each declaration. */
 export const DECLARATION_LABEL: { [K in Declaration]: string } = {
   registration: "나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.",
-  disqualification: "부정당업자 입찰참가자격 제한 기간이 아니며, 조세포탈 등 유죄판결에 따른 입찰 참가 제한도 받고 있지 않습니다.",
-  conglomerate: "대기업·중견기업이 아니며, 상호출자제한기업집단 소속이나 대기업과 지배·종속 관계도 없습니다.",
+  disqualification: "부정당업자 입찰참가자격 제한 기간이 아니며, 최근 2년 안에 조세포탈 등으로 유죄판결이 확정된 적도 없습니다.",
+  conglomerate:
+    "대기업·중견기업이 아니며, 상호출자제한기업집단 소속이 아니고, 중소기업이 아닌 기업(대기업·중견기업)과 지배·종속 관계도 없습니다.",
 };
 
 /** Short name of each declaration, for check notes. */
 export const DECLARATION_SHORT: { [K in Declaration]: string } = {
   registration: "입찰참가자격 등록",
   disqualification: "입찰 참가 제한 사유 없음",
-  conglomerate: "대기업·상호출자제한기업집단 아님",
+  conglomerate: "대기업·중견기업·상호출자제한기업집단 아님",
 };
+
+/**
+ * Whether the profile's declaration settles a 공통 조항. The conglomerate one
+ * counts only for a 중소기업: SW-sector 대기업 limits often bar 중견기업 too, and
+ * the profile cannot tell 중견 from 대기업.
+ */
+export function declarationApplies(profile: Pick<Profile, "size" | "declarations">, d: Declaration): boolean {
+  // Profiles stored before declarations existed have none.
+  if (!(profile.declarations ?? []).includes(d)) return false;
+  return d !== "conglomerate" || profile.size !== "large";
+}
 
 /** 소프트웨어사업자(컴퓨터관련서비스사업): holding it is the 소프트웨어사업자 신고. */
 const SW_BUSINESS_CODE = "1468";
@@ -264,13 +276,10 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
           ? pass(`등록 업종(${sw.name} [${sw.code}])으로 소프트웨어사업자 신고 확인`)
           : unknown("등록 업종에 소프트웨어사업자가 없음. 소프트웨어사업자 신고 여부 확인");
       }
-      // A 중견기업 is not a 대기업, but SW-sector 대기업 limits often bar it too, and
-      // the profile cannot tell 중견 from 대기업: only a 중소기업 settles it here.
       if (clause === "conglomerate" && profile.size === "large") {
         return unknown(`기업 규모(${SIZE_LABEL.large})로는 대기업 참여 제한 해당 여부를 판단할 수 없음. 공고문의 제한 대상 확인`);
       }
-      // Profiles stored before declarations existed have none.
-      return (profile.declarations ?? []).includes(clause)
+      return declarationApplies(profile, clause)
         ? pass(`회사 프로필에서 확인함(${DECLARATION_SHORT[clause]})`)
         : unknown(`공통 참가자격 확인 필요(${DECLARATION_SHORT[clause]}). 회사 프로필에서 한 번 체크하면 모든 공고에 적용`);
     }
