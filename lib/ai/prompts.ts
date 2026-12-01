@@ -11,7 +11,16 @@
 // 금액 or 투찰률 recommendation.
 
 import type { Bid, MatchResult, Profile } from "../domain/types";
-import { METHOD_LABEL, SIZE_LABEL, STATUS_LABEL, VERDICT_LABEL, regionLabel } from "../domain/match";
+import {
+  DECLARATIONS,
+  DECLARATION_SHORT,
+  METHOD_LABEL,
+  SIZE_LABEL,
+  STATUS_LABEL,
+  VERDICT_LABEL,
+  declarationApplies,
+  regionLabel,
+} from "../domain/match";
 import { formatWon, fullDateTime, median } from "../domain/format";
 
 export interface WritePrompt {
@@ -72,6 +81,9 @@ function companyFacts(profile: Profile) {
     등록업종: profile.licenses.map((l) => `${l.name} [${l.code}]`),
     직접생산확인: profile.directProduction.map((d) => `${d.product}${d.validUntil ? ` (~${d.validUntil})` : ""}`),
     수행실적: profile.records.map((r) => `${r.title} / ${r.agency || TODO} / ${r.year}년 / ${formatWon(r.amount)}`),
+    // What the company confirmed in its profile; the rest stays a 확인 item.
+    // The same rule the engine uses: a 중견·대기업 profile's conglomerate box confirms nothing.
+    공통참가자격확인: DECLARATIONS.map((d) => `${DECLARATION_SHORT[d]}: ${declarationApplies(profile, d) ? "확인함" : TODO}`),
   };
 }
 

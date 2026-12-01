@@ -88,6 +88,48 @@ describe("validateExtraction", () => {
     expect(v?.requirements[0].rule.type).toBe("manual");
   });
 
+  it("keeps 공통 조항 as general rules and drops an unknown clause", () => {
+    const v = validateExtraction(
+      {
+        eligibilityFound: true,
+        requirements: [
+          item({ type: "general", clause: "jointBanned" }, "공동수급은 허용하지 않습니다.", "공동수급 불가"),
+          item({ type: "general", clause: "somethingElse" }, "공동수급은 허용하지 않습니다.", "공동수급"),
+        ],
+        summary: "",
+        scope: [],
+        keywords: [],
+      },
+      [DOC],
+    );
+    expect(v?.requirements.map((r) => r.rule)).toEqual([{ type: "general", clause: "jointBanned" }]);
+    expect(v?.dropped).toBe(1);
+  });
+
+  it("never files an agency-specific 수의계약 limit under the profile-wide disqualification clause", () => {
+    const doc = [
+      "가. 부정당업자로 입찰참가자격 제한을 받고 있지 않은 자",
+      "나. 「공직자의 이해충돌 방지법」 제12조에 따른 수의계약 체결 제한 대상이 아닌 자",
+      "다. 수의계약 배제사유에 해당하지 않는 자",
+    ].join("\n");
+    const v = validateExtraction(
+      {
+        eligibilityFound: true,
+        requirements: [
+          item({ type: "general", clause: "disqualification" }, "부정당업자로 입찰참가자격 제한을 받고 있지 않은 자", "부정당업자 제재"),
+          item({ type: "general", clause: "disqualification" }, "「공직자의 이해충돌 방지법」 제12조에 따른 수의계약 체결 제한 대상이 아닌 자", "이해충돌"),
+          item({ type: "general", clause: "disqualification" }, "수의계약 배제사유에 해당하지 않는 자", "배제사유"),
+        ],
+        summary: "",
+        scope: [],
+        keywords: [],
+      },
+      [doc],
+    );
+    expect(v?.requirements.map((r) => r.rule.type)).toEqual(["general", "manual", "manual"]);
+    expect(v?.downgraded).toBe(2);
+  });
+
   it("survives a partly broken answer and rejects a non-object", () => {
     expect(validateExtraction({ requirements: "nope" }, [DOC])).toMatchObject({ eligibilityFound: false, requirements: [], dropped: 0 });
     expect(validateExtraction(null, [DOC])).toBeNull();

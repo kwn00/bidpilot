@@ -353,7 +353,8 @@ export interface LicenseInfo {
  * - One restricted 업종 (plus its 허용업종): one `license` rule, anyOf all codes.
  * - Several restricted 업종: we cannot tell from the rows whether all or any are
  *   needed (제한그룹 semantics UNVERIFIED, spec.ts), so the `license` rule lists
- *   them all and a `manual` item keeps the verdict at 확인필요.
+ *   them all and a `licenseCheck` item over the restricted codes passes only
+ *   when the company holds every one of them; otherwise it stays 확인필요.
  * - Rows without a readable code: a `manual` item quoting them.
  * No rows: no license restriction, no requirement.
  */
@@ -392,7 +393,12 @@ export function licenseRequirements(rows: readonly G2bItem[] | undefined): Licen
     requirements.push({
       id: "license-combo",
       title: "복수 업종 제한",
-      rule: { type: "manual", reason: `업종 제한이 여러 개(${primary.join(", ")}). 모두 필요한지 하나만 필요한지 공고문에서 확인` },
+      // Unclear whether all or one is needed; the engine settles it when the company holds all.
+      rule: {
+        type: "licenseCheck",
+        codes: primary,
+        reason: `업종 제한이 여러 개(${primary.join(", ")}). 모두 필요한지 하나만 필요한지 공고문에서 확인`,
+      },
       source,
     });
   }

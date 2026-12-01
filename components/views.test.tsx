@@ -285,6 +285,54 @@ describe("verdicts from the server render", () => {
   });
 });
 
+describe("CompanyForm: 공통 참가자격 확인", () => {
+  it("shows one checkbox per declaration, checked as the profile says", () => {
+    const some = { ...profile, declarations: ["disqualification" as const] };
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile: some, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain("공통 참가자격 확인");
+    for (const id of ["declare-registration", "declare-disqualification", "declare-conglomerate"]) expect(html).toContain(`id="${id}"`);
+    expect(html).toMatch(/id="declare-disqualification" checked=""/);
+    expect(html).not.toMatch(/id="declare-registration" checked=""/);
+    expect(html).toContain("나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.");
+  });
+
+  it("says under the 대기업 box that a 중견·대기업 profile is checked notice by notice", () => {
+    const large = { ...profile, size: "large" as const, declarations: ["conglomerate" as const] };
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile: large, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain("이 항목과 상관없이 대기업 참여 제한은 공고마다 확인필요로 남습니다.");
+  });
+
+  it("a new account starts from the demo company with every box unticked", () => {
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain('id="declare-registration"');
+    expect(html).not.toMatch(/id="declare-[a-z]+" checked=""/);
+  });
+});
+
 describe("LoadFailed", () => {
   it("offers a plain reload link and says nothing was lost", () => {
     const html = renderToString(
@@ -345,6 +393,11 @@ describe("normalizing stored workspace data", () => {
     expect(p!.records[0]).toMatchObject({ amount: 1000, year: 2025, keywords: [] });
     expect(p!.interests).toEqual(["유지관리"]);
     expect(p!.amountMin).toBe(0);
+    // Saved before declarations existed: confirms nothing, even over a template that did.
+    expect(p!.declarations).toEqual([]);
+    const confirmingTemplate = { ...profile, declarations: ["registration" as const, "disqualification" as const, "conglomerate" as const] };
+    expect(normalizeProfile({ companyName: "우리 회사" }, confirmingTemplate)!.declarations).toEqual([]);
+    expect(normalizeProfile({ declarations: ["conglomerate", "nope", "registration"] }, profile)!.declarations).toEqual(["registration", "conglomerate"]);
     expect(normalizeProfile("nope", profile)).toBeNull();
     expect(normalizeWatchlist(["b01", 2, "b01"])).toEqual(["b01"]);
     expect(normalizeWatchlist({})).toBeNull();

@@ -35,7 +35,7 @@ import { parseAttachments, toJson } from "../db/mappers";
 import { downloadAttachment } from "./download";
 import { parseDocument } from "./parse";
 import { selectAttachments } from "./select";
-import { buildUserMessage, MAX_INPUT_CHARS } from "./prompt";
+import { buildUserMessage, EXTRACTION_VERSION, MAX_INPUT_CHARS } from "./prompt";
 import { extractWithClaude, extractModel, type ClaudeExtraction } from "./claude";
 import { validateExtraction } from "./schema";
 import { apiRequirements, mergeKeywords, mergeRequirements } from "./merge";
@@ -140,7 +140,7 @@ function onlyNetworkFailures(read: readonly ReadOutcome[]): boolean {
 export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): Promise<NoticeResult> {
   const now = deps.now ?? (() => new Date());
   const model = deps.model ?? extractModel();
-  const meta: ExtractionMetaRecord = { model, files: [], truncated: false, at: now().toISOString() };
+  const meta: ExtractionMetaRecord = { v: EXTRACTION_VERSION, model, files: [], truncated: false, at: now().toISOString() };
   const finish = (status: RequirementsStatus, error?: string, extra: BidUpdate = {}): NoticeResult => {
     if (error) meta.error = error;
     meta.at = now().toISOString();

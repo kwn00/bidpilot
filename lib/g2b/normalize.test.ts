@@ -287,10 +287,13 @@ describe("license requirements", () => {
     });
   });
 
-  it("several restricted 업종 → also a manual item (확인필요)", () => {
+  it("several restricted 업종 → also a licenseCheck item (settled when the company holds them all)", () => {
     const info = licenseRequirements(licenses.get("R26BK90000404-000"));
     expect(info.requirements.map((r) => r.id)).toEqual(["license", "license-combo"]);
-    expect(info.requirements[1].rule.type).toBe("manual");
+    const combo = info.requirements[1].rule;
+    if (combo.type !== "licenseCheck") throw new Error(`expected licenseCheck, got ${combo.type}`);
+    expect(combo.codes.length).toBeGreaterThanOrEqual(2);
+    expect(combo.reason).toBe(`업종 제한이 여러 개(${combo.codes.join(", ")}). 모두 필요한지 하나만 필요한지 공고문에서 확인`);
   });
 
   it("no rows → no requirement; unreadable codes → manual", () => {

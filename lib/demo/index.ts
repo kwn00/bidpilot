@@ -155,6 +155,9 @@ function seeds(now: Date): { profile: Profile; bids: BidSeed[]; prespecs: Prespe
     excludes: ["하드웨어"],
     amountMin: 30_000_000,
     amountMax: 800_000_000,
+    // Confirms nothing: this profile is the starting point of every new
+    // account's form, and these are facts only the company itself can confirm.
+    declarations: [],
   };
 
   const bids: BidSeed[] = [

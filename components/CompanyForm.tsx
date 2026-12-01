@@ -3,7 +3,16 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Building2, Cloud, HardDrive, Loader2, Plus, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import type { Bid, CompanySize, LicenseHolding, Profile, WorkRecord } from "@/lib/domain/types";
-import { CREDIT_GRADES, REGIONS, SIZE_LABEL, VERDICT_LABEL, matchAll, regionLabel } from "@/lib/domain/match";
+import {
+  CREDIT_GRADES,
+  DECLARATIONS,
+  DECLARATION_LABEL,
+  REGIONS,
+  SIZE_LABEL,
+  VERDICT_LABEL,
+  matchAll,
+  regionLabel,
+} from "@/lib/domain/match";
 import { formatWon, isoLocal, kstParts } from "@/lib/domain/format";
 import { ModeBadge, useAppInfo, useToast } from "./app-context";
 import { AccountLine, SignInHint } from "./account";
@@ -191,7 +200,8 @@ export function CompanyForm({
         </p>
         <h1 className="page__title">판정은 이 정보로 계산됩니다</h1>
         <p className="page__lede">
-          업종, 지역, 기업 규모, 직접생산확인, 실적이 공고의 참가자격과 하나씩 대조됩니다. 값을 바꾸면 미리보기 결과가 바로 달라집니다.
+          업종, 지역, 기업 규모, 직접생산확인, 실적, 공통 참가자격 확인이 공고의 참가자격과 하나씩 대조됩니다. 값을 바꾸면 미리보기 결과가
+          바로 달라집니다.
         </p>
         <SignInHint />
         <AccountLine />
@@ -417,6 +427,39 @@ export function CompanyForm({
                   ))}
               </select>
             </div>
+          </fieldset>
+
+          <fieldset className="fieldset" aria-describedby="declare-hint">
+            <legend className="fieldset__legend">공통 참가자격 확인</legend>
+            <p id="declare-hint" className="field__hint">
+              거의 모든 공고에 들어가는 조항입니다. 우리 회사에 해당하는 것을 한 번 체크하면 모든 공고의 판정에 적용되고, 체크하지 않은 조항은
+              공고마다 확인필요로 남습니다. 발주기관과의 관계에 따라 달라지는 수의계약 제한은 체크와 상관없이 공고마다 확인합니다.
+            </p>
+            <ul className="declare-list">
+              {DECLARATIONS.map((d) => (
+                <li key={d}>
+                  <label className="declare">
+                    <input
+                      type="checkbox"
+                      id={`declare-${d}`}
+                      checked={draft.declarations.includes(d)}
+                      onChange={(e) =>
+                        set(
+                          "declarations",
+                          DECLARATIONS.filter((x) => (x === d ? e.target.checked : draft.declarations.includes(x))),
+                        )
+                      }
+                    />
+                    <span>{DECLARATION_LABEL[d]}</span>
+                  </label>
+                  {d === "conglomerate" && draft.size === "large" && (
+                    <p className="field__hint declare__note">
+                      기업 규모가 {SIZE_LABEL.large}이면 이 항목과 상관없이 대기업 참여 제한은 공고마다 확인필요로 남습니다.
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
           </fieldset>
 
           <fieldset className="fieldset">

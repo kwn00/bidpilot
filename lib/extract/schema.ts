@@ -13,7 +13,7 @@
 
 import { z } from "zod";
 import type { CompanySize, Requirement, RequirementRule } from "../domain/types";
-import { CREDIT_GRADES, REGIONS, regionOf } from "../domain/match";
+import { CREDIT_GRADES, GENERAL_CLAUSES, REGIONS, regionOf } from "../domain/match";
 import { findQuote } from "./text";
 
 // ---- what the model returns ---------------------------------------------------------
@@ -47,13 +47,17 @@ const ruleOut = z.discriminatedUnion("type", [
     minGrade: z.string().describe("최소 신용평가등급(예: BBB-)"),
   }),
   z.object({
+    type: z.literal("general"),
+    clause: z.enum(GENERAL_CLAUSES).describe("공통 조항의 종류. 정의는 시스템 프롬프트의 general 항목"),
+  }),
+  z.object({
     type: z.literal("manual"),
     reason: z.string().describe("자동 판정할 수 없는 이유와 확인할 내용, 한 문장"),
   }),
 ]);
 
 const requirementOut = z.object({
-  title: z.string().describe("짧은 항목명(예: 중소기업자간 경쟁, 직접생산확인, 수행 실적)"),
+  title: z.string().describe("짧은 항목명(예: 중소기업자간 경쟁, 직접생산확인, 수행 실적, 부정당업자 제재)"),
   rule: ruleOut,
   source: z.object({
     label: z.string().describe("파일 이름과 조항·쪽(예: 입찰공고문.hwp 제3조 2항)"),
@@ -114,6 +118,12 @@ export interface ValidationResult {
 const manual = (reason: string): RequirementRule => ({ type: "manual", reason: line(reason).slice(0, LIMITS.reason) || "공고문에서 확인 필요" });
 
 /**
+ * Wording of limits that depend on the ordering agency (이해충돌방지법 수의계약 제한,
+ * 수의계약 배제사유, ties to its officials or 지방의원): never settled from the profile.
+ */
+const AGENCY_SPECIFIC = /이해\s*충돌|배제\s*사유|친족|가족|지방\s*의원/;
+
+/**
  * The model's rule in the exact shape the engine compares, or a manual rule
  * when a value would make the engine answer wrongly (e.g. 업종 names instead
  * of codes would turn every profile into 미충족).
@@ -169,6 +179,8 @@ export function normalizeRule(rule: z.infer<typeof ruleOut>): { rule: Requiremen
       if (!CREDIT_GRADES.includes(grade)) return { rule: manual(`신용평가등급 기준(${line(rule.minGrade).slice(0, 20)})을 해석하지 못함. 공고문에서 확인`), downgraded: true };
       return { rule: { type: "credit", minGrade: grade }, downgraded: false };
     }
+    case "general":
+      return { rule: { type: "general", clause: rule.clause }, downgraded: false };
     case "manual":
       return { rule: manual(rule.reason), downgraded: false };
   }
@@ -225,7 +237,12 @@ export function validateExtraction(value: unknown, documents: readonly string[])
       out.dropped++;
       continue;
     }
-    const { rule, downgraded } = normalizeRule(item.data.rule);
+    let { rule, downgraded } = normalizeRule(item.data.rule);
+    if (rule.type === "general" && rule.clause === "disqualification" && AGENCY_SPECIFIC.test(quote)) {
+      // The prompt keeps these manual; filed under the profile-wide clause, one would pass from the profile.
+      rule = manual("발주기관과의 관계에 따라 달라지는 수의계약 제한. 해당 여부를 공고문에서 확인");
+      downgraded = true;
+    }
     if (downgraded) out.downgraded++;
     out.requirements.push({
       title,

@@ -4,6 +4,8 @@ import type {
   CheckStatus,
   CompanySize,
   ContractMethod,
+  Declaration,
+  GeneralClause,
   MatchResult,
   Profile,
   Requirement,
@@ -73,6 +75,41 @@ export const SIZE_LABEL: { [K in CompanySize]: string } = {
   medium: "중기업",
   large: "중견·대기업",
 };
+
+/** Every 공통 조항 (GeneralClause), for validating stored and extracted rules. */
+export const GENERAL_CLAUSES = ["registration", "disqualification", "conglomerate", "jointBanned", "swBusiness"] as const satisfies readonly GeneralClause[];
+
+/** 공통 조항 a company confirms once in its profile, in form order. */
+export const DECLARATIONS = ["registration", "disqualification", "conglomerate"] as const satisfies readonly Declaration[];
+
+/** The profile checkbox sentence for each declaration. */
+export const DECLARATION_LABEL: { [K in Declaration]: string } = {
+  registration: "나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.",
+  disqualification: "부정당업자 입찰참가자격 제한 기간이 아니며, 최근 2년 안에 조세포탈 등으로 유죄판결이 확정된 적도 없습니다.",
+  conglomerate:
+    "대기업·중견기업이 아니며, 상호출자제한기업집단 소속이 아니고, 중소기업이 아닌 기업(대기업·중견기업)과 지배·종속 관계도 없습니다.",
+};
+
+/** Short name of each declaration, for check notes. */
+export const DECLARATION_SHORT: { [K in Declaration]: string } = {
+  registration: "입찰참가자격 등록",
+  disqualification: "입찰 참가 제한 사유 없음",
+  conglomerate: "대기업·중견기업·상호출자제한기업집단 아님",
+};
+
+/**
+ * Whether the profile's declaration settles a 공통 조항. The conglomerate one
+ * counts only for a 중소기업: SW-sector 대기업 limits often bar 중견기업 too, and
+ * the profile cannot tell 중견 from 대기업.
+ */
+export function declarationApplies(profile: Pick<Profile, "size" | "declarations">, d: Declaration): boolean {
+  // Profiles stored before declarations existed have none.
+  if (!(profile.declarations ?? []).includes(d)) return false;
+  return d !== "conglomerate" || profile.size !== "large";
+}
+
+/** 소프트웨어사업자(컴퓨터관련서비스사업): holding it is the 소프트웨어사업자 신고. */
+const SW_BUSINESS_CODE = "1468";
 
 export const METHOD_LABEL: { [K in ContractMethod]: string } = {
   negotiation: "협상에 의한 계약",
@@ -161,6 +198,11 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
         ? pass(`${held.name} [${held.code}] 등록 업종으로 충족`)
         : fail(`요구 업종(${req.source.quote})을 등록하지 않음`);
     }
+    case "licenseCheck": {
+      const missing = rule.codes.filter((c) => !profile.licenses.some((l) => l.code === c));
+      if (missing.length === 0) return pass(`나열된 업종(${rule.codes.join(", ")})을 모두 등록함`);
+      return unknown(`미등록 업종(${missing.join(", ")}). ${rule.reason}`);
+    }
     case "region": {
       const allowed = rule.allowed === "nationwide" ? [] : rule.allowed.map((a) => regionOf(a) ?? a.trim());
       if (rule.allowed === "nationwide" || allowed.includes("전국")) return pass("지역 제한 없음(전국)");
@@ -224,6 +266,22 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
       return have <= need
         ? pass(`신용평가등급 ${profile.creditGrade}, 기준(${rule.minGrade} 이상) 충족`)
         : fail(`신용평가등급 ${profile.creditGrade}, 기준(${rule.minGrade} 이상)에 미달`);
+    }
+    case "general": {
+      const clause = rule.clause;
+      if (clause === "jointBanned") return pass("공동수급 불가: 단독으로 참여하면 해당 없음");
+      if (clause === "swBusiness") {
+        const sw = profile.licenses.find((l) => l.code === SW_BUSINESS_CODE || l.name.includes("소프트웨어사업자"));
+        return sw
+          ? pass(`등록 업종(${sw.name} [${sw.code}])으로 소프트웨어사업자 신고 확인`)
+          : unknown("등록 업종에 소프트웨어사업자가 없음. 소프트웨어사업자 신고 여부 확인");
+      }
+      if (clause === "conglomerate" && profile.size === "large") {
+        return unknown(`기업 규모(${SIZE_LABEL.large})로는 대기업 참여 제한 해당 여부를 판단할 수 없음. 공고문의 제한 대상 확인`);
+      }
+      return declarationApplies(profile, clause)
+        ? pass(`회사 프로필에서 확인함(${DECLARATION_SHORT[clause]})`)
+        : unknown(`공통 참가자격 확인 필요(${DECLARATION_SHORT[clause]}). 회사 프로필에서 한 번 체크하면 모든 공고에 적용`);
     }
     case "manual":
       return unknown(rule.reason);

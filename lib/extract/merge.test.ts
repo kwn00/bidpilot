@@ -61,6 +61,44 @@ describe("mergeRequirements", () => {
     expect(out[2]).toMatchObject({ id: "x-region-doc", title: "참가 가능 지역(첨부 문서)", rule: { type: "manual" }, source: { kind: "attachment", quote: "지역 원문" } });
   });
 
+  it("a document that lists the API's 업종 one per item becomes licenseCheck items, settled by holding them", () => {
+    const both: Requirement = { ...API[0], rule: { type: "license", anyOf: ["0036", "1468"] }, source: { ...API[0].source, quote: "정보통신공사업/0036 · 소프트웨어사업자/1468" } };
+    const out = mergeRequirements({
+      stored: toJson([both, API[1]]),
+      validation: validation([ex({ type: "license", anyOf: ["1468"] }, "SW사업자"), ex({ type: "license", anyOf: ["0036"] }, "정보통신공사업")]),
+      docs,
+      files: [okFile],
+      truncated: false,
+    });
+    const reason = "첨부 문서의 업종(면허) 조건이 공고 데이터와 다름. 공고문에서 확인";
+    expect(out.slice(2).map((r) => [r.id, r.title, r.rule])).toEqual([
+      ["x-license-doc", "업종(면허) 조건(첨부 문서)", { type: "licenseCheck", codes: ["1468"], reason }],
+      ["x-license-doc-2", "업종(면허) 조건(첨부 문서)", { type: "licenseCheck", codes: ["0036"], reason }],
+    ]);
+    const bid = { ...getDemoData().bids[0], requirements: out, requirementsStatus: "extracted" as const };
+    const holdsBoth = { ...demoProfile(), licenses: [{ code: "1468", name: "SW" }, { code: "0036", name: "정보통신공사업" }] };
+    expect(matchBid(bid, holdsBoth).verdict).toBe("go");
+    expect(matchBid(bid, { ...holdsBoth, licenses: [{ code: "1468", name: "SW" }] }).verdict).toBe("check");
+  });
+
+  it("keeps one item per 공통 조항 clause", () => {
+    const out = mergeRequirements({
+      stored: toJson(API),
+      validation: validation([
+        ex({ type: "general", clause: "disqualification" }, "부정당업자 제재"),
+        ex({ type: "general", clause: "disqualification" }, "조세포탈 제한"),
+        ex({ type: "general", clause: "jointBanned" }, "공동수급 불가"),
+      ]),
+      docs,
+      files: [okFile],
+      truncated: false,
+    });
+    expect(out.slice(2).map((r) => [r.id, r.title])).toEqual([
+      ["x-general-disqualification", "부정당업자 제재"],
+      ["x-general-jointBanned", "공동수급 불가"],
+    ]);
+  });
+
   it("uses the document's license/region when the API has none", () => {
     const out = mergeRequirements({
       stored: [],
