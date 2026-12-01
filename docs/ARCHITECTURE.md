@@ -41,7 +41,7 @@
 | 저장 | Supabase Postgres. `bids`는 `공고번호-차수` 키로 upsert, 고객 데이터(`profiles`, `watchlist`)는 행 수준 보안 | `supabase/migrations/` |
 | 자격요건 추출 | 07:00~22:30 30분마다, 마감이 가까운 공고부터 실행당 최대 40건(200초 예산). 첨부를 내려받아(허용 도메인·공인 IP만) PDF/HWPX/HWP 텍스트로 바꾸고 Claude Haiku 5.5로 공고당 한 번 구조화. 인용문이 원문에 없으면 버리고, 덜 읽었으면 확인필요 유지. 실패는 최대 3번 재시도 | `lib/extract/`, `app/api/jobs/extract` |
 | 문장 다듬기 | 로그인 사용자만, 사용자별 하루 한도(기본 20회)와 서비스 전체 하루 한도(기본 200회). 공고는 서버에서 실데이터로만 다시 읽고 Claude Sonnet 5.5로 스트리밍 | `lib/ai/`, `app/api/ai/` |
-| 로그인 | Supabase Auth 이메일 매직 링크. `proxy.ts`가 세션만 갱신하고, 권한은 RLS와 서버 액션에서 확인 | `lib/supabase/`, `app/login/`, `app/auth/` |
+| 로그인 | Supabase Auth 이메일 6자리 코드(방문자 IP를 Supabase에 전달). `proxy.ts`가 세션만 갱신하고, 권한은 RLS와 서버 액션에서 확인 | `lib/supabase/`, `app/login/`, `app/auth/` |
 
 설정 순서는 [`SETUP.md`](SETUP.md), 로그인 설정은 [`AUTH.md`](AUTH.md)에 있습니다.
 

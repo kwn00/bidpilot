@@ -4,16 +4,19 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createAuthClient, visitorIp } from "@/lib/supabase/auth-client";
 import { safeNextPath } from "@/lib/supabase/redirect";
+import { normalizeCode } from "./code";
 import { signupsOpen } from "./signups";
 
 // Sends the sign-in mail and checks the code from it. Both run on the server, so
 // they work without JavaScript and set the session cookies themselves.
 //
-// The mail carries a one-time code ({{ .Token }}) and a link (docs/AUTH.md 4).
-// The code works on any device: read the mail on a phone, type the code on the
-// PC. The link lands on app/auth/callback/route.ts.
+// The mail carries only a one-time code ({{ .Token }}, docs/AUTH.md 4): it works
+// on any device (read the mail on a phone, type the code on the PC), and no
+// link in the mail can be used up by a mail scanner that opens links.
+// Both calls go through createAuthClient so Supabase's per-IP limits count
+// the visitor, not this server (lib/supabase/auth-client.ts).
 //
 // With BIDPILOT_SIGNUPS=closed (app/login/signups.ts) no account is created,
 // and the form never tells whether an address has an account. Supabase does
@@ -26,10 +29,12 @@ import { signupsOpen } from "./signups";
 
 export type LoginState =
   | { status: "idle"; email: string; error?: undefined }
-  | { status: "sent"; email: string; error?: undefined }
+  /** `notice`: no new mail went out (asked again within a minute); the earlier code still works. */
+  | { status: "sent"; email: string; error?: undefined; notice?: string }
   | { status: "error"; email: string; error: string };
 
-export type CodeState = { status: "idle" | "error"; error?: string };
+/** `email` and `code` are echoed back so a failed try keeps the step and the typed digits. */
+export type CodeState = { status: "idle" | "error"; email?: string; code?: string; error?: string };
 
 const emailSchema = z.email().max(254);
 /** Supabase's Email OTP Length is 6 by default and can be set up to 10. */
@@ -46,7 +51,8 @@ const MSG = {
   unavailable: "이 환경에는 로그인이 설정되어 있지 않아요.",
   codeFormat: "메일에 있는 6자리 숫자를 입력해 주세요.",
   codeWrong: "코드가 맞지 않거나 만료됐어요. 숫자를 다시 확인하거나 새 코드를 받아 주세요.",
-  codeTooOften: "코드를 너무 많이 입력했어요. 잠시 뒤 다시 시도해 주세요.",
+  busy: "로그인 요청이 많아 잠시 멈췄어요. 1분쯤 뒤 다시 시도해 주세요.",
+  resendWait: "1분 안에는 새 메일을 보낼 수 없어요. 앞서 받은 메일의 코드를 입력하거나 잠시 뒤 다시 요청해 주세요.",
   codeFailed: "로그인하지 못했어요. 잠시 뒤 다시 시도해 주세요.",
 } as const;
 
@@ -113,7 +119,7 @@ function messageFor(error: unknown): string {
   }
 }
 
-export async function requestMagicLink(_prev: LoginState, formData: FormData): Promise<LoginState> {
+export async function requestMagicLink(prev: LoginState, formData: FormData): Promise<LoginState> {
   const startedAt = Date.now();
   const raw = formData.get("email");
   const email = typeof raw === "string" ? raw.trim() : "";
@@ -124,7 +130,7 @@ export async function requestMagicLink(_prev: LoginState, formData: FormData): P
   const nextRaw = formData.get("next");
   const next = safeNextPath(typeof nextRaw === "string" ? nextRaw : null);
 
-  const supabase = await createClient();
+  const supabase = await createAuthClient(visitorIp(await headers()));
   const origin = await requestOrigin();
   if (!supabase || !origin) return { status: "error", email: shown, error: MSG.unavailable };
 
@@ -157,6 +163,13 @@ export async function requestMagicLink(_prev: LoginState, formData: FormData): P
   if (error) {
     // The code only: never the address.
     console.warn("[auth] magic link not sent:", codeOf(error));
+    // Asked again for the address just sent to: Supabase refuses a new mail
+    // within its resend interval, but the code already sent still works, so
+    // stay on the code step. Only after a "sent" for the same address: the
+    // same error code also means the project-wide mail cap, when nothing went out.
+    if (isAuthApiError(error) && error.code === "over_email_send_rate_limit" && prev.status === "sent" && prev.email === parsed.data) {
+      return { status: "sent", email: parsed.data, notice: MSG.resendWait };
+    }
     return { status: "error", email: shown, error: messageFor(error) };
   }
   return { status: "sent", email: parsed.data };
@@ -172,9 +185,10 @@ function codeMessageFor(error: unknown): string {
     case "user_not_found":
       return MSG.codeWrong;
     case "over_request_rate_limit":
-      return MSG.codeTooOften;
+      // A shared limit can be what ran out, so do not blame the visitor.
+      return MSG.busy;
     default:
-      if (error.status === 429) return MSG.codeTooOften;
+      if (error.status === 429) return MSG.busy;
       // A wrong or used code comes back as 401/403 ("Token has expired or is invalid").
       return error.status === 401 || error.status === 403 ? MSG.codeWrong : MSG.codeFailed;
   }
@@ -190,16 +204,17 @@ export async function verifyLoginCode(_prev: CodeState, formData: FormData): Pro
   const rawEmail = formData.get("email");
   const email = emailSchema.safeParse(typeof rawEmail === "string" ? rawEmail.trim() : "");
   const rawCode = formData.get("code");
-  // People paste "123 456" or "123-456"; only the digits count.
-  const code = codeSchema.safeParse(typeof rawCode === "string" ? rawCode.replace(/[\s-]/g, "") : "");
+  const typed = typeof rawCode === "string" ? normalizeCode(rawCode).slice(0, 12) : "";
+  const code = codeSchema.safeParse(typed);
   if (!email.success) return { status: "error", error: MSG.invalidEmail };
-  if (!code.success) return { status: "error", error: MSG.codeFormat };
+  const back = { email: email.data, code: typed };
+  if (!code.success) return { status: "error", ...back, error: MSG.codeFormat };
 
   const nextRaw = formData.get("next");
   const next = safeNextPath(typeof nextRaw === "string" ? nextRaw : null);
 
-  const supabase = await createClient();
-  if (!supabase) return { status: "error", error: MSG.unavailable };
+  const supabase = await createAuthClient(visitorIp(await headers()));
+  if (!supabase) return { status: "error", ...back, error: MSG.unavailable };
 
   let error: unknown = null;
   try {
@@ -210,7 +225,7 @@ export async function verifyLoginCode(_prev: CodeState, formData: FormData): Pro
   if (error) {
     // The code only: never the address or the digits.
     console.warn("[auth] sign-in code rejected:", codeOf(error));
-    return { status: "error", error: codeMessageFor(error) };
+    return { status: "error", ...back, error: codeMessageFor(error) };
   }
   redirect(next);
 }

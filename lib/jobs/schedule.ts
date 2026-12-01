@@ -19,7 +19,9 @@ import "server-only";
 //   6. execution already claimed   → 200 without running (Vercel may deliver an occurrence twice;
 //                                    job_claims holds one row per (job, execution id))
 //   7. run the job                 → 200, or 500 when the job reports ok: false or throws, so the
-//                                    run shows as failed in the schedule's execution history
+//                                    run shows as failed in the schedule's execution history.
+//                                    A failure also posts to Discord (lib/jobs/notify.ts), and the
+//                                    first run after a deploy posts a one-line "connected" note.
 //
 // Step 5 and manual runs: @vercel/schedules (0.0.3) documents scheduledAt only as the
 // occurrence's nominal time without jitter (header ce-vssscheduledat) and says nothing about
@@ -49,6 +51,7 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { handleSchedule, type ScheduleMetadata } from "@vercel/schedules";
 import { adminConfigured, createAdminClient, type AdminClient } from "../supabase/admin";
+import { alertJobFailure, announceDeployment } from "./notify";
 import { isMissingRelation, logOnce } from "./pg";
 
 export interface JobResult {
@@ -117,6 +120,15 @@ export async function claimExecution(db: AdminClient | null, job: string, metada
   }
 }
 
+/** The admin client for alert dedupe, or null when it cannot be created. */
+function safeDb(getDb: () => AdminClient | null): AdminClient | null {
+  try {
+    return getDb();
+  } catch {
+    return null;
+  }
+}
+
 class WrongScheduleError extends Error {}
 class JobFailedError extends Error {}
 
@@ -146,6 +158,7 @@ export function scheduledJob(
       return;
     }
     log(`[${job}] schedule "${metadata.name}" execution ${metadata.executionId} for ${metadata.scheduledAt.toISOString()}`);
+    await announceDeployment({ db: safeDb(getDb) });
     const result = await run(metadata);
     if (!result.ok) throw new JobFailedError(result.message);
   });
@@ -161,6 +174,8 @@ export function scheduledJob(
       }
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[${job}] ${err instanceof JobFailedError ? "" : "failed: "}${message}`);
+      // Discord (lib/jobs/notify.ts): once per kind of failure per few hours; never throws.
+      await alertJobFailure(job, message, { db: safeDb(getDb) });
       return Response.json({ error: err instanceof JobFailedError ? message : `${job} failed` }, { status: 500 });
     }
   };

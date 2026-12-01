@@ -6,8 +6,12 @@ const verifyOtp = vi.fn();
 const redirect = vi.fn((path: string) => {
   throw Object.assign(new Error("NEXT_REDIRECT"), { path });
 });
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ auth: { signInWithOtp, verifyOtp } }) }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers({ origin: "https://bidpilot.example" }) }));
+const createAuthClient = vi.fn(async (_ip: string | null) => ({ auth: { signInWithOtp, verifyOtp } }));
+vi.mock("@/lib/supabase/auth-client", () => ({
+  createAuthClient: (ip: string | null) => createAuthClient(ip),
+  visitorIp: (h: Headers) => h.get("x-real-ip"),
+}));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ origin: "https://bidpilot.example", "x-real-ip": "203.0.113.5" }) }));
 vi.mock("next/navigation", () => ({ redirect: (path: string) => redirect(path) }));
 
 const { requestMagicLink, verifyLoginCode } = await import("./actions");
@@ -40,6 +44,7 @@ beforeEach(() => {
   signInWithOtp.mockReset();
   verifyOtp.mockReset();
   redirect.mockClear();
+  createAuthClient.mockClear();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
 });
@@ -194,9 +199,9 @@ describe("verifyLoginCode", () => {
     expect(redirect).not.toHaveBeenCalled();
   });
 
-  it("says when there were too many tries or Auth is unreachable", async () => {
+  it("does not blame the visitor when a rate limit is hit, and says when Auth is unreachable", async () => {
     verifyOtp.mockResolvedValueOnce({ error: apiError(429, "over_request_rate_limit") });
-    expect((await verifyLoginCode(idle, codeForm("123456"))).error).toContain("너무 많이");
+    expect((await verifyLoginCode(idle, codeForm("123456"))).error).toContain("요청이 많아");
     verifyOtp.mockResolvedValueOnce({ error: unreachable });
     expect((await verifyLoginCode(idle, codeForm("123456"))).error).toContain("연결하지 못했어요");
   });
@@ -209,5 +214,47 @@ describe("verifyLoginCode", () => {
     expect(logged).toContain("otp_expired");
     expect(logged).not.toContain("654321");
     expect(logged).not.toContain("secret@example.com");
+  });
+});
+
+describe("sign-in code details", () => {
+  const idle = { status: "idle" as const };
+  const codeForm = (code: string) => {
+    const f = new FormData();
+    f.set("email", "a@example.com");
+    f.set("code", code);
+    f.set("next", "/");
+    return f;
+  };
+
+  it("asks Supabase through the visitor-IP client", async () => {
+    verifyOtp.mockResolvedValue({ error: null });
+    await expect(verifyLoginCode(idle, codeForm("123456"))).rejects.toMatchObject({ path: "/" });
+    expect(createAuthClient).toHaveBeenCalledWith("203.0.113.5");
+  });
+
+  it("accepts full-width digits and dash or invisible separators", async () => {
+    verifyOtp.mockResolvedValue({ error: null });
+    for (const typed of ["１２３４５６", "123\u2013456", "123\u200b456", "123 456", "123-456"]) {
+      verifyOtp.mockClear();
+      await expect(verifyLoginCode(idle, codeForm(typed))).rejects.toMatchObject({ path: "/" });
+      expect(verifyOtp).toHaveBeenCalledWith({ email: "a@example.com", token: "123456", type: "email" });
+    }
+  });
+
+  it("echoes the address and the typed digits on a failed try", async () => {
+    verifyOtp.mockResolvedValueOnce({ error: apiError(403, "otp_expired") });
+    expect(await verifyLoginCode(idle, codeForm("12 34 56"))).toMatchObject({ status: "error", email: "a@example.com", code: "123456" });
+    expect(await verifyLoginCode(idle, codeForm("12a"))).toMatchObject({ status: "error", email: "a@example.com", code: "12a" });
+  });
+
+  it("stays on the code step when the same address asks again within the resend interval", async () => {
+    signInWithOtp.mockResolvedValue({ error: apiError(429, "over_email_send_rate_limit") });
+    const sent = { status: "sent" as const, email: "a@example.com" };
+    const again = await requestMagicLink(sent, form("a@example.com"));
+    expect(again).toMatchObject({ status: "sent", email: "a@example.com", notice: expect.stringContaining("1분") });
+    // A first request (nothing sent before) or another address: the error is shown.
+    expect((await requestMagicLink({ status: "idle", email: "" }, form("a@example.com"))).status).toBe("error");
+    expect((await requestMagicLink(sent, form("b@example.com"))).status).toBe("error");
   });
 });

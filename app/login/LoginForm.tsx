@@ -5,83 +5,167 @@ import { AlertCircle, KeyRound, Loader2, Mail, MailCheck } from "lucide-react";
 import { requestMagicLink, verifyLoginCode, type CodeState, type LoginState } from "./actions";
 import styles from "./login.module.css";
 
-// Email sign-in in two steps: send the mail, then type the 6-digit code from it
-// (or press the link in it). Works without JavaScript (plain form posts to the
-// server actions); with it, shows the pending state and moves focus to the
-// result: the code field once the mail is sent, or the email field with its error.
+// Email sign-in in two steps: send the mail, then type the 6-digit code from it.
+// Both steps are plain form posts to server actions, so they work without
+// JavaScript; both action states live here, so a no-JS postback of either form
+// renders the right step with its error. With JavaScript the form also shows
+// pending states, moves focus to each result, and remembers the address the
+// last code went to (sessionStorage), so a reload or "이미 받은 코드가 있어요"
+// returns to the code step without sending a new mail (which would void the
+// earlier code).
 
-/** `inviteOnly`: BIDPILOT_SIGNUPS=closed, so only addresses with an account get a link. */
+const PENDING_KEY = "bidpilot.login.pending";
+/** Codes expire after an hour (Supabase's default Email OTP Expiration). */
+const PENDING_MS = 60 * 60 * 1000;
+
+function rememberPending(email: string) {
+  try {
+    window.sessionStorage.setItem(PENDING_KEY, JSON.stringify({ email, at: Date.now() }));
+  } catch {
+    // Storage blocked (private mode, policies): the step just isn't restored.
+  }
+}
+
+function readPending(): string | null {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { email?: unknown; at?: unknown };
+    if (typeof v.email !== "string" || typeof v.at !== "number" || Date.now() - v.at > PENDING_MS) return null;
+    return v.email;
+  } catch {
+    return null;
+  }
+}
+
+function forgetPending() {
+  try {
+    window.sessionStorage.removeItem(PENDING_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** `inviteOnly`: BIDPILOT_SIGNUPS=closed, so only addresses with an account get a code. */
 export function LoginForm({ next, initialError, inviteOnly = false }: { next: string; initialError?: string; inviteOnly?: boolean }) {
   const initial: LoginState = initialError
     ? { status: "error", email: "", error: initialError }
     : { status: "idle", email: "" };
-  const [state, formAction, pending] = useActionState(requestMagicLink, initial);
-  // "다른 주소로 보내기" goes back to the form for the result it was pressed on;
-  // the next result shows again on its own.
-  const [reopened, setReopened] = useState<LoginState | null>(null);
-  const shown: LoginState = reopened === state ? { status: "idle", email: state.email } : state;
+  const [state, emailAction, emailPending] = useActionState(requestMagicLink, initial);
+  const [codeState, codeAction, codePending] = useActionState<CodeState, FormData>(verifyLoginCode, { status: "idle" });
 
-  const inputRef = useRef<HTMLInputElement>(null);
+  // The code step opened on the client without a new mail: "이미 받은 코드가 있어요"
+  // or the address restored after a reload.
+  const [codeFor, setCodeFor] = useState<string | null>(null);
+  // Results the visitor left with "다른 주소로…": they stay closed until a new result arrives.
+  const [closedEmail, setClosedEmail] = useState<LoginState | null>(null);
+  const [closedCode, setClosedCode] = useState<CodeState | null>(null);
+
+  const sentEmail = state.status === "sent" && closedEmail !== state ? state.email : null;
+  const codeErrorEmail = codeState.status === "error" && codeState.email && closedCode !== codeState ? codeState.email : null;
+  const codeEmail = codeErrorEmail ?? sentEmail ?? codeFor;
+
+  const emailRef = useRef<HTMLInputElement>(null);
   const codeRef = useRef<HTMLInputElement>(null);
-  useFocusOnResult(state, codeRef, inputRef);
+  const [hint, setHint] = useState<string | null>(null);
 
-  if (shown.status === "sent") {
+  // A new "sent" result: remember the address and move to the code field.
+  // A new email error: back to the email field (it is described by its error).
+  const seen = useRef(state);
+  useEffect(() => {
+    if (seen.current === state) return;
+    seen.current = state;
+    if (state.status === "sent") {
+      rememberPending(state.email);
+      codeRef.current?.focus();
+    } else if (state.status === "error") {
+      emailRef.current?.focus();
+    }
+  }, [state]);
+
+  // After a reload: return to the code step for the address the last code went to.
+  useEffect(() => {
+    if (initialError) return;
+    const pending = readPending();
+    if (pending) setCodeFor(pending);
+  }, [initialError]);
+
+  const backToEmail = () => {
+    setClosedEmail(state);
+    setClosedCode(codeState);
+    setCodeFor(null);
+    forgetPending();
+    window.requestAnimationFrame(() => emailRef.current?.focus());
+  };
+
+  if (codeEmail) {
+    const notice = state.status === "sent" && state.email === codeEmail ? state.notice : undefined;
+    const justSent = sentEmail === codeEmail && !notice;
     return (
       <section className={`${styles.card} ${styles.sent}`} aria-labelledby="login-sent-title">
         <h2 id="login-sent-title" className={styles.sentTitle}>
-          <MailCheck aria-hidden="true" size={22} /> 메일을 보냈어요
+          <MailCheck aria-hidden="true" size={22} /> {justSent ? "메일을 보냈어요" : "받은 코드 입력"}
         </h2>
-        <p role="status">
-          <span className={styles.address}>{shown.email}</span>
-          {inviteOnly ? " 주소가 초대받은 주소라면 로그인 코드를 보냈어요." : " 주소로 로그인 코드를 보냈어요."} 메일에 있는 6자리 숫자를 아래에
-          입력하세요.
+        <p id="login-sent-message" role="status">
+          <span className={styles.address}>{codeEmail}</span>
+          {notice
+            ? ` 주소로는 ${notice}`
+            : justSent
+              ? `${inviteOnly ? " 주소가 초대받은 주소라면 로그인 코드를 보냈어요." : " 주소로 로그인 코드를 보냈어요."} 메일에 있는 6자리 숫자를 입력하세요.`
+              : " 주소로 받은 메일의 6자리 숫자를 입력하세요."}
         </p>
-        <CodeForm email={shown.email} next={next} inputRef={codeRef} />
+        <CodeForm
+          email={codeEmail}
+          next={next}
+          state={codeState.email === codeEmail && closedCode !== codeState ? codeState : { status: "idle" }}
+          action={codeAction}
+          pending={codePending}
+          inputRef={codeRef}
+        />
         <ul className={styles.notes}>
-          <li>휴대폰에서 메일을 열고 이 화면에 숫자만 입력해도 돼요. 메일의 링크를 눌러 로그인할 수도 있어요.</li>
-          <li>코드와 링크는 한 번만 쓸 수 있고, 보낸 뒤 1시간이 지나면 만료돼요.</li>
+          <li>휴대폰에서 메일을 열고 이 화면에 숫자만 입력해도 돼요.</li>
+          <li>코드는 한 번만 쓸 수 있고 1시간 뒤 만료돼요. 새 코드를 받으면 앞서 받은 코드는 쓸 수 없어요.</li>
+          <li>같은 주소로 1분 안에 다시 요청하면 새 메일이 가지 않아요. 앞서 받은 메일의 코드를 입력해 주세요.</li>
           {inviteOnly ? (
-            <>
-              {/* The action answers "sent" to a too-early resend as well (actions.ts), so say what that means. */}
-              <li>같은 주소로 1분 안에 다시 요청하면 새 메일이 가지 않아요. 앞서 받은 메일의 코드를 쓰거나 잠시 뒤 다시 요청해 주세요.</li>
-              <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 그래도 없다면 아직 초대받지 않은 주소일 수 있으니 관리자에게 초대를 요청해 주세요.</li>
-            </>
+            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 그래도 없다면 아직 초대받지 않은 주소일 수 있으니 관리자에게 초대를 요청해 주세요.</li>
           ) : (
-            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요. 새 코드를 받으면 앞서 받은 코드는 쓸 수 없어요.</li>
+            <li>몇 분이 지나도 메일이 없으면 스팸함을 확인해 주세요.</li>
           )}
         </ul>
-        <button
-          type="button"
+        {/* Without JavaScript the click handler does not run, so it is also a plain link back to the form. */}
+        <a
+          href={`/login${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}`}
           className={`link-btn ${styles.again}`}
-          onClick={() => {
-            setReopened(state);
-            window.requestAnimationFrame(() => inputRef.current?.focus());
+          onClick={(e) => {
+            e.preventDefault();
+            backToEmail();
           }}
         >
           다른 주소로 보내거나 새 코드 받기
-        </button>
+        </a>
       </section>
     );
   }
 
-  const error = shown.status === "error" ? shown.error : null;
+  const shownEmail = state.status === "sent" ? { ...state, status: "idle" as const } : state;
+  const error = shownEmail.status === "error" ? shownEmail.error : null;
 
   return (
-    <form action={formAction} className={styles.card} noValidate aria-busy={pending}>
+    <form action={emailAction} className={styles.card} noValidate aria-busy={emailPending}>
       <input type="hidden" name="next" value={next} />
       <div className="field">
         <label htmlFor="login-email" className="field__label">
           업무용 이메일
         </label>
         <input
-          ref={inputRef}
+          ref={emailRef}
           id="login-email"
           name="email"
           type="email"
           className="input"
           // Key on the last result so a resend or an error restores what was typed.
-          key={`${shown.status}:${shown.email}`}
-          defaultValue={shown.email}
+          key={`${shownEmail.status}:${shownEmail.email}`}
+          defaultValue={shownEmail.email}
           autoComplete="email"
           inputMode="email"
           autoCapitalize="none"
@@ -97,6 +181,11 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
             ? "초대받은 이메일 주소로만 로그인할 수 있습니다. 이 주소로 6자리 로그인 코드를 보내며, 비밀번호는 필요하지 않습니다."
             : "이 주소로 6자리 로그인 코드를 보냅니다. 비밀번호는 필요하지 않습니다."}
         </p>
+        {hint && (
+          <p className="field__hint" role="status">
+            {hint}
+          </p>
+        )}
       </div>
       {error && (
         <p id="login-email-error" className={styles.error} role="alert">
@@ -104,25 +193,53 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
         </p>
       )}
       <div className={styles.row}>
-        <button type="submit" className={`btn btn--accent ${styles.submit}`} disabled={pending}>
-          {pending ? (
-            <Loader2 aria-hidden="true" size={16} className="spin" />
-          ) : (
-            <Mail aria-hidden="true" size={16} />
-          )}
-          {pending ? "보내는 중" : "로그인 코드 받기"}
+        <button type="submit" className={`btn btn--accent ${styles.submit}`} disabled={emailPending}>
+          {emailPending ? <Loader2 aria-hidden="true" size={16} className="spin" /> : <Mail aria-hidden="true" size={16} />}
+          {emailPending ? "보내는 중" : "로그인 코드 받기"}
+        </button>
+        <button
+          type="button"
+          className={`link-btn ${styles.again}`}
+          onClick={() => {
+            const typed = emailRef.current?.value.trim() ?? "";
+            if (!typed.includes("@")) {
+              setHint("코드를 받은 이메일 주소를 먼저 입력해 주세요.");
+              emailRef.current?.focus();
+              return;
+            }
+            setHint(null);
+            setClosedCode(codeState);
+            setCodeFor(typed);
+            rememberPending(typed);
+            window.requestAnimationFrame(() => codeRef.current?.focus());
+          }}
+        >
+          이미 받은 코드가 있어요
         </button>
       </div>
       <p className="sr-only" aria-live="polite">
-        {pending ? "로그인 메일을 보내는 중이에요." : ""}
+        {emailPending ? "로그인 메일을 보내는 중이에요." : ""}
       </p>
     </form>
   );
 }
 
-/** Step 2: the one-time code from the mail. Wrong codes keep the form open with the error. */
-function CodeForm({ email, next, inputRef }: { email: string; next: string; inputRef: RefObject<HTMLInputElement | null> }) {
-  const [state, formAction, pending] = useActionState<CodeState, FormData>(verifyLoginCode, { status: "idle" });
+/** Step 2: the one-time code from the mail. A failed try keeps the typed digits, selected. */
+function CodeForm({
+  email,
+  next,
+  state,
+  action,
+  pending,
+  inputRef,
+}: {
+  email: string;
+  next: string;
+  state: CodeState;
+  action: (formData: FormData) => void;
+  pending: boolean;
+  inputRef: RefObject<HTMLInputElement | null>;
+}) {
   const error = state.status === "error" ? state.error : null;
   const seen = useRef(state);
   useEffect(() => {
@@ -135,12 +252,12 @@ function CodeForm({ email, next, inputRef }: { email: string; next: string; inpu
   }, [state, inputRef]);
 
   return (
-    <form action={formAction} className={styles.codeForm} noValidate aria-busy={pending}>
+    <form action={action} className={styles.codeForm} noValidate aria-busy={pending}>
       <input type="hidden" name="email" value={email} />
       <input type="hidden" name="next" value={next} />
       <div className="field">
         <label htmlFor="login-code" className="field__label">
-          로그인 코드
+          로그인 코드 (6자리 숫자)
         </label>
         <input
           ref={inputRef}
@@ -148,14 +265,15 @@ function CodeForm({ email, next, inputRef }: { email: string; next: string; inpu
           name="code"
           type="text"
           className={`input ${styles.code}`}
+          // React resets the form after an action; the echoed digits come back as
+          // the default, so a wrong code stays visible (and selected) to fix.
+          defaultValue={state.code ?? ""}
           inputMode="numeric"
           autoComplete="one-time-code"
-          pattern="[0-9 -]*"
           maxLength={12}
           required
-          placeholder="123456"
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? "login-code-error" : undefined}
+          aria-describedby={error ? "login-code-error login-sent-message" : "login-sent-message"}
         />
       </div>
       {error && (
@@ -174,24 +292,4 @@ function CodeForm({ email, next, inputRef }: { email: string; next: string; inpu
       </p>
     </form>
   );
-}
-
-/**
- * After each new result, move focus to it: the code field once the mail is
- * sent (the "보냈어요" text is announced by role="status"), or the email field
- * (which is described by its error). Not on page load: a link-error message
- * from the callback is announced by role="alert" instead.
- */
-function useFocusOnResult(
-  state: LoginState,
-  codeRef: RefObject<HTMLInputElement | null>,
-  inputRef: RefObject<HTMLInputElement | null>,
-) {
-  const seen = useRef(state);
-  useEffect(() => {
-    if (seen.current === state) return;
-    seen.current = state;
-    if (state.status === "sent") codeRef.current?.focus();
-    else if (state.status === "error") inputRef.current?.focus();
-  }, [state, codeRef, inputRef]);
 }

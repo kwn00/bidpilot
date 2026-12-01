@@ -87,7 +87,6 @@
   font-size: var(--fs-sm);
 }
 
-/* .link-btn is inline; make the tap area 44px tall. */
 .codeForm {
   display: grid;
   gap: 12px;
@@ -101,6 +100,7 @@
   letter-spacing: 0.25em;
 }
 
+/* .link-btn is inline; make the tap area 44px tall. */
 .again {
   display: inline-flex;
   align-items: center;

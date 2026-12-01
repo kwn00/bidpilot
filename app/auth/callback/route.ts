@@ -1,13 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import type { EmailOtpType } from "@supabase/supabase-js";
-import { createClient } from "@/lib/supabase/server";
+import { createAuthClient, visitorIp } from "@/lib/supabase/auth-client";
 import { safeNextPath } from "@/lib/supabase/redirect";
 
 // Where the magic link lands. Two link shapes are accepted:
 // - ?code=... (PKCE, the default): exchanged with the code verifier cookie that
 //   app/login/actions.ts set in this browser when the link was requested.
-// - ?token_hash=...&type=email: works in any browser, for projects whose
-//   Magic Link email template is changed as docs/AUTH.md describes.
+// - ?token_hash=...&type=email|invite: works in any browser (the Invite user
+//   template in docs/AUTH.md 3). Sign-in mails carry a code instead (app/login).
 // On success the session cookies are set and the viewer goes to ?next (a
 // same-origin path only, never an absolute URL) or /. On failure: /login with
 // an error code the page explains.
@@ -33,7 +33,8 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const next = safeNextPath(params.get("next"));
 
-  const supabase = await createClient();
+  // Per-visitor Supabase limits (lib/supabase/auth-client.ts).
+  const supabase = await createAuthClient(visitorIp(request.headers));
   if (!supabase) return toLogin(request, "unavailable", next);
 
   const code = params.get("code");
