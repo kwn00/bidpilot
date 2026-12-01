@@ -275,6 +275,63 @@ describe("live data: attachments not read yet", () => {
   });
 });
 
+describe("공통 조항 (general clauses)", () => {
+  const passing = [req("license", { type: "license", anyOf: ["1468"] }), req("region", { type: "region", allowed: "nationwide" })];
+  const general = (clause: "registration" | "disqualification" | "conglomerate" | "jointBanned" | "swBusiness") =>
+    req(`g-${clause}`, { type: "general", clause });
+  const all = [general("registration"), general("disqualification"), general("conglomerate"), general("jointBanned"), general("swBusiness")];
+
+  it("the demo company has confirmed every declaration, so a notice of only 공통 조항 is 참여가능", () => {
+    const m = matchBid(liveBid({ requirements: [...passing, ...all] }), profile, NOW);
+    expect(m.verdict).toBe("go");
+    expect(check(m, "g-registration").note).toBe("회사 프로필에서 확인함(입찰참가자격 등록)");
+    expect(check(m, "g-jointBanned").note).toBe("공동수급 불가: 단독으로 참여하면 해당 없음");
+    expect(check(m, "g-swBusiness").note).toBe("등록 업종(소프트웨어사업자(컴퓨터관련서비스사업) [1468])으로 소프트웨어사업자 신고 확인");
+  });
+
+  it("an unconfirmed declaration stays 확인필요 and says where to confirm it", () => {
+    const p: Profile = { ...profile, declarations: ["registration", "conglomerate"] };
+    const m = matchBid(liveBid({ requirements: [...passing, ...all] }), p, NOW);
+    expect(m.verdict).toBe("check");
+    const c = check(m, "g-disqualification");
+    expect(c.status).toBe("unknown");
+    expect(c.note).toBe("공통 참가자격 확인 필요(입찰 참가 제한 사유 없음). 회사 프로필에서 한 번 체크하면 모든 공고에 적용");
+    expect(check(m, "g-registration").status).toBe("pass");
+  });
+
+  it("a profile stored before declarations existed confirms nothing", () => {
+    const p = { ...profile, declarations: undefined } as unknown as Profile;
+    expect(check(matchBid(liveBid({ requirements: [general("registration")] }), p, NOW), "g-registration").status).toBe("unknown");
+  });
+
+  it("공동수급 불가 never needs a check; 소프트웨어사업자 신고 follows the registered 업종", () => {
+    const none: Profile = { ...profile, declarations: [], licenses: [] };
+    const m = matchBid(liveBid({ requirements: [general("jointBanned"), general("swBusiness")] }), none, NOW);
+    expect(check(m, "g-jointBanned").status).toBe("pass");
+    expect(check(m, "g-swBusiness").status).toBe("unknown");
+    const byName: Profile = { ...none, licenses: [{ code: "9999", name: "소프트웨어사업자(패키지소프트웨어개발·공급사업)" }] };
+    expect(check(matchBid(liveBid({ requirements: [general("swBusiness")] }), byName, NOW), "g-swBusiness").status).toBe("pass");
+  });
+});
+
+describe("업종 조건 확인 (licenseCheck)", () => {
+  const reason = "업종 제한이 여러 개(1468, 0036). 모두 필요한지 하나만 필요한지 공고문에서 확인";
+  const combo = req("license-combo", { type: "licenseCheck", codes: ["1468", "0036"], reason });
+
+  it("holding every listed 업종 settles it", () => {
+    const p: Profile = { ...profile, licenses: [...profile.licenses, { code: "0036", name: "정보통신공사업" }] };
+    const c = check(matchBid(liveBid({ requirements: [combo] }), p, NOW), "license-combo");
+    expect(c.status).toBe("pass");
+    expect(c.note).toBe("나열된 업종(1468, 0036)을 모두 등록함");
+  });
+
+  it("holding only some stays 확인필요 and names the missing ones", () => {
+    const c = check(matchBid(liveBid({ requirements: [combo] }), profile, NOW), "license-combo");
+    expect(c.status).toBe("unknown");
+    expect(c.note).toBe(`미등록 업종(0036). ${reason}`);
+  });
+});
+
 describe("method other and unknown 추정가격", () => {
   it("match runs and the missing price neither adds nor subtracts fit", () => {
     const base = liveBid({ keywords: ["유지관리"], requirements: [], requirementsStatus: "pending" });

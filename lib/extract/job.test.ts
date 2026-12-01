@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import { toJson } from "../db/mappers";
-import { attemptsOf, describeExtract, FREE_TRANSIENT_FAILURES, isCandidate, MAX_ATTEMPTS, nextRetryAt, runExtract, transientOf } from "./job";
+import { attemptsOf, describeExtract, FREE_TRANSIENT_FAILURES, isCandidate, isReextractCandidate, MAX_ATTEMPTS, nextRetryAt, runExtract, transientOf } from "./job";
+import { EXTRACTION_VERSION } from "./prompt";
 import type { CandidateRow } from "./notice";
 import type { ClaudeExtraction } from "./claude";
 
@@ -373,7 +374,8 @@ describe("runExtract", () => {
     const s = await runExtract({ db, deps: deps(ok), now: new Date("2026-11-30T03:40:00Z"), log: (l) => lines.push(l) });
     // Only A is due: B waits out its backoff, C has no attempts left.
     expect(s).toMatchObject({ status: "ok", candidates: 1, written: 1 });
-    const reads = calls.filter((c) => c.table === "bids_current" && c.op === "select");
+    // The queue reads (the re-extraction read, refused the same way, is skipped).
+    const reads = calls.filter((c) => c.table === "bids_current" && c.op === "select" && c.filters.some((f) => f[0] === "in"));
     expect(reads).toHaveLength(2);
     const plain = reads[1]!;
     expect(plain.filters.some((f) => f[0] === "or")).toBe(false);
@@ -403,6 +405,100 @@ describe("runExtract", () => {
 
   it("fails fast without the admin settings", async () => {
     await expect(runExtract({ deps: deps(ok) })).rejects.toThrow(/SUPABASE_SECRET_KEY/);
+  });
+});
+
+describe("re-extraction of results from an earlier prompt version", () => {
+  const now = new Date("2026-11-30T03:40:00Z");
+  const EARLIER = [{ id: "x-manual", title: "부정당업자 제재", rule: { type: "manual", reason: "확인" }, source: { kind: "attachment", label: "a", quote: "b" } }];
+  const extracted = (id: string, meta: object | null = { model: "m", attempts: 1 }): CandidateRow => ({
+    ...candidate(id),
+    requirements_status: "extracted",
+    requirements: toJson(EARLIER),
+    extraction_meta: meta === null ? null : toJson(meta),
+  });
+
+  /** bids_current answers the queue read with `fresh` and the re-extraction read with `old`. */
+  const twoQueues = (fresh: CandidateRow[], old: CandidateRow[]) =>
+    fakeDb((c) => {
+      if (c.table === "collection_runs" && c.op === "insert") return { data: { id: 1 } };
+      if (c.table === "bids_current" && c.op === "select") {
+        return { data: c.filters.some((f) => f[0] === "eq" && f[1] === "requirements_status" && f[2] === "extracted") ? old : fresh };
+      }
+      if (c.table === "bids" && c.op === "update") return { data: [{ id: c.filters.find((f) => f[0] === "eq" && f[1] === "id")?.[2] }] };
+      return { data: [] };
+    });
+
+  it("fills the room after the new notices with results older than the current version", async () => {
+    const { db, calls } = twoQueues([candidate("A-000")], [extracted("B-000"), extracted("C-000", { v: EXTRACTION_VERSION })]);
+    const s = await runExtract({ db, deps: deps(ok), now, log: () => undefined });
+    // C already has the current version (the query filters it too; the client check guards).
+    expect(s).toMatchObject({ candidates: 2, processed: 2, written: 2, reextract: { candidates: 1, updated: 1, kept: 0 } });
+    const query = calls.find((c) => c.table === "bids_current" && c.filters.some((f) => f[0] === "eq" && f[2] === "extracted"))!;
+    expect(query.filters).toContainEqual(["or", `extraction_meta->>v.is.null,extraction_meta->>v.neq.${EXTRACTION_VERSION}`]);
+    expect(query.filters).toContainEqual(["eq", "cancelled", false]);
+    expect(query.filters).toContainEqual(["gte", "close_at", "2026-11-30T05:40:00.000Z"]);
+    expect(query.filters).toContainEqual(["limit", 39]);
+    const write = calls.find((c) => c.op === "update" && c.filters.some((f) => f[2] === "B-000"))!;
+    expect(write.payload).toMatchObject({ requirements_status: "extracted", extraction_meta: { v: EXTRACTION_VERSION } });
+    expect(describeExtract(s)).toContain("re-extract 1 queued (1 updated, 0 kept the earlier result)");
+  });
+
+  it("does not look for re-extraction when the new notices fill the run", async () => {
+    const { db, calls } = twoQueues([candidate("A-000"), candidate("B-000")], [extracted("C-000")]);
+    const s = await runExtract({ db, deps: deps(ok), now, limit: 2, log: () => undefined });
+    expect(s.reextract.candidates).toBe(0);
+    expect(calls.some((c) => c.filters.some((f) => f[0] === "eq" && f[2] === "extracted"))).toBe(false);
+  });
+
+  it("a failed re-extraction keeps the earlier result and records the version", async () => {
+    const { db, calls } = twoQueues([], [extracted("B-000")]);
+    const s = await runExtract({ db, deps: notReadable, now, log: () => undefined });
+    expect(s).toMatchObject({ processed: 1, written: 1, byStatus: { failed: 0 }, reextract: { candidates: 1, updated: 0, kept: 1 } });
+    const write = calls.find((c) => c.op === "update" && c.table === "bids")!;
+    // Only the meta changes: status, requirements and updated_at stay.
+    expect(Object.keys(write.payload as object)).toEqual(["extraction_meta"]);
+    expect(write.payload).toEqual({
+      extraction_meta: { model: "m", attempts: 1, upgrade_error: "첨부 문서를 읽지 못함", upgrade_tries: 1, v: EXTRACTION_VERSION },
+    });
+    expect(write.filters).toContainEqual(["eq", "updated_at", "2026-11-30T01:10:00+00:00"]);
+  });
+
+  it("a transient failure gets one more try before the version is recorded", async () => {
+    const timeout = { ...notReadable, download: async () => ({ ok: false as const, status: "failed" as const, error: "시간 초과", transient: true }) };
+    const first = twoQueues([], [extracted("B-000", null)]);
+    await runExtract({ db: first.db, deps: timeout, now, log: () => undefined });
+    const meta1 = (first.calls.find((c) => c.op === "update" && c.table === "bids")!.payload as { extraction_meta: { v?: number; upgrade_tries: number } }).extraction_meta;
+    expect(meta1.upgrade_tries).toBe(1);
+    expect(meta1.v).toBeUndefined();
+    const second = twoQueues([], [extracted("B-000", meta1)]);
+    await runExtract({ db: second.db, deps: timeout, now, log: () => undefined });
+    const meta2 = (second.calls.find((c) => c.op === "update" && c.table === "bids")!.payload as { extraction_meta: { v?: number; upgrade_tries: number } }).extraction_meta;
+    expect(meta2).toMatchObject({ upgrade_tries: 2, v: EXTRACTION_VERSION });
+  });
+
+  it("goes on without re-extraction when it cannot be read", async () => {
+    const { db } = fakeDb((c) => {
+      if (c.table === "collection_runs" && c.op === "insert") return { data: { id: 1 } };
+      if (c.table === "bids_current" && c.op === "select") {
+        if (c.filters.some((f) => f[0] === "eq" && f[2] === "extracted")) return { error: { code: "57014", message: "statement timeout" } };
+        return { data: [candidate("A-000")] };
+      }
+      if (c.op === "update") return { data: [{ id: "A-000" }] };
+      return { data: [] };
+    });
+    const s = await runExtract({ db, deps: deps(ok), now, log: () => undefined });
+    expect(s).toMatchObject({ status: "ok", written: 1, reextract: { candidates: 0 } });
+  });
+
+  it("isReextractCandidate: extracted, older version, open, not cancelled", () => {
+    const minClose = "2026-11-30T05:40:00.000Z";
+    expect(isReextractCandidate(extracted("A-000", null), minClose)).toBe(true);
+    expect(isReextractCandidate(extracted("A-000", { v: 1 }), minClose)).toBe(true);
+    expect(isReextractCandidate(extracted("A-000", { v: EXTRACTION_VERSION }), minClose)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), notice_kind: "취소공고" }, minClose)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), close_at: "2026-11-30T05:00:00Z" }, minClose)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), requirements_status: "failed" }, minClose)).toBe(false);
   });
 });
 

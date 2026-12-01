@@ -285,6 +285,26 @@ describe("verdicts from the server render", () => {
   });
 });
 
+describe("CompanyForm: 공통 참가자격 확인", () => {
+  it("shows one checkbox per declaration, checked as the profile says", () => {
+    const some = { ...profile, declarations: ["disqualification" as const] };
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile: some, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain("공통 참가자격 확인");
+    for (const id of ["declare-registration", "declare-disqualification", "declare-conglomerate"]) expect(html).toContain(`id="${id}"`);
+    expect(html).toMatch(/id="declare-disqualification" checked=""/);
+    expect(html).not.toMatch(/id="declare-registration" checked=""/);
+    expect(html).toContain("나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.");
+  });
+});
+
 describe("LoadFailed", () => {
   it("offers a plain reload link and says nothing was lost", () => {
     const html = renderToString(
@@ -345,6 +365,9 @@ describe("normalizing stored workspace data", () => {
     expect(p!.records[0]).toMatchObject({ amount: 1000, year: 2025, keywords: [] });
     expect(p!.interests).toEqual(["유지관리"]);
     expect(p!.amountMin).toBe(0);
+    // Saved before declarations existed: confirms nothing, though the demo company confirms all.
+    expect(p!.declarations).toEqual([]);
+    expect(normalizeProfile({ declarations: ["conglomerate", "nope", "registration"] }, profile)!.declarations).toEqual(["registration", "conglomerate"]);
     expect(normalizeProfile("nope", profile)).toBeNull();
     expect(normalizeWatchlist(["b01", 2, "b01"])).toEqual(["b01"]);
     expect(normalizeWatchlist({})).toBeNull();

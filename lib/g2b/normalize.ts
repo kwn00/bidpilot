@@ -392,7 +392,12 @@ export function licenseRequirements(rows: readonly G2bItem[] | undefined): Licen
     requirements.push({
       id: "license-combo",
       title: "복수 업종 제한",
-      rule: { type: "manual", reason: `업종 제한이 여러 개(${primary.join(", ")}). 모두 필요한지 하나만 필요한지 공고문에서 확인` },
+      // Unclear whether all or one is needed; the engine settles it when the company holds all.
+      rule: {
+        type: "licenseCheck",
+        codes: primary,
+        reason: `업종 제한이 여러 개(${primary.join(", ")}). 모두 필요한지 하나만 필요한지 공고문에서 확인`,
+      },
       source,
     });
   }

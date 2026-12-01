@@ -88,6 +88,24 @@ describe("validateExtraction", () => {
     expect(v?.requirements[0].rule.type).toBe("manual");
   });
 
+  it("keeps 공통 조항 as general rules and drops an unknown clause", () => {
+    const v = validateExtraction(
+      {
+        eligibilityFound: true,
+        requirements: [
+          item({ type: "general", clause: "jointBanned" }, "공동수급은 허용하지 않습니다.", "공동수급 불가"),
+          item({ type: "general", clause: "somethingElse" }, "공동수급은 허용하지 않습니다.", "공동수급"),
+        ],
+        summary: "",
+        scope: [],
+        keywords: [],
+      },
+      [DOC],
+    );
+    expect(v?.requirements.map((r) => r.rule)).toEqual([{ type: "general", clause: "jointBanned" }]);
+    expect(v?.dropped).toBe(1);
+  });
+
   it("survives a partly broken answer and rejects a non-object", () => {
     expect(validateExtraction({ requirements: "nope" }, [DOC])).toMatchObject({ eligibilityFound: false, requirements: [], dropped: 0 });
     expect(validateExtraction(null, [DOC])).toBeNull();

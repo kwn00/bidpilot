@@ -34,13 +34,37 @@ export interface ReqSource {
   quote: string;
 }
 
+/**
+ * 공통 조항: clauses that nearly every notice repeats and that say nothing
+ * about this notice in particular (see GENERAL_CLAUSES in match.ts).
+ * - `registration`: 나라장터(조달청) 입찰참가자격 등록, 전자조달 이용자 등록, and the
+ *   general 경쟁입찰 참가자격 of the 국가·지방계약법 시행령 (사업자등록 and the like)
+ * - `disqualification`: 부정당업자 입찰참가자격 제한, 조세포탈 등 유죄판결, 수의계약
+ *   배제사유 and the other statutory grounds for exclusion
+ * - `conglomerate`: 대기업, 상호출자제한기업집단 소속, 대기업과 지배·종속 관계 (a 중견기업
+ *   limit is a companySize rule instead)
+ * - `jointBanned`: 공동수급(공동계약) 불가: only a solo bid is allowed
+ * - `swBusiness`: 소프트웨어사업자 신고 (소프트웨어 진흥법 제24조)
+ */
+export type GeneralClause = "registration" | "disqualification" | "conglomerate" | "jointBanned" | "swBusiness";
+
+/** The 공통 조항 a company confirms once in its profile instead of on every notice. */
+export type Declaration = "registration" | "disqualification" | "conglomerate";
+
 export type RequirementRule =
   | { type: "license"; anyOf: string[] }
+  /**
+   * An 업종 condition whose exact meaning is unclear (several 업종 listed as
+   * separate limits, or a document that words them differently from the API):
+   * holding every listed code settles it; otherwise it stays 확인필요 with `reason`.
+   */
+  | { type: "licenseCheck"; codes: string[]; reason: string }
   | { type: "region"; allowed: string[] | "nationwide" }
   | { type: "companySize"; allowed: CompanySize[] }
   | { type: "directProduction"; product: string }
   | { type: "record"; keywords: string[]; minAmount: number; withinYears: number }
   | { type: "credit"; minGrade: string }
+  | { type: "general"; clause: GeneralClause }
   | { type: "manual"; reason: string };
 
 export interface Requirement {
@@ -200,6 +224,8 @@ export interface Profile {
   excludes: string[];
   amountMin: number;
   amountMax: number;
+  /** 공통 조항 the company has confirmed (회사 프로필 "공통 참가자격 확인"). */
+  declarations: Declaration[];
 }
 
 export interface CheckResult {

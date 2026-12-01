@@ -7,9 +7,11 @@
 //   items are added.
 // - The model's license / region items are used only when the API has no
 //   item of that type. When the API has one and the document says the same,
-//   the document item is dropped; when it says something different, a manual
-//   item quoting the document is added, so the verdict stays 확인필요 until
-//   someone reads both.
+//   the document item is dropped; when it says something different, an item
+//   quoting the document is added that keeps the verdict at 확인필요 until
+//   someone reads both: a licenseCheck for 업종 (settled when the company
+//   holds every code the document names), a manual item for 지역.
+// - The model's general items (공통 조항) are kept once per clause.
 // - Anything that makes the reading incomplete adds one manual item, so a
 //   notice never becomes 참여가능 on a partial reading: attachments we could
 //   not read that probably hold eligibility text, text cut at the length cap,
@@ -89,11 +91,21 @@ export function mergeRequirements(input: MergeInput): Requirement[] {
       if (existing.some((r) => sameRule(r.rule, item.rule))) continue;
       const what = type === "license" ? "업종(면허) 조건" : "참가 가능 지역";
       const extra = toRequirement(item, nextId(`${type}-doc`), fileName);
+      const reason = `첨부 문서의 ${what}이 공고 데이터와 다름. 공고문에서 확인`;
       out.push({
         ...extra,
         title: `${what}(첨부 문서)`,
-        rule: { type: "manual", reason: `첨부 문서의 ${what}이 공고 데이터와 다름. 공고문에서 확인` },
+        // A document that words the 업종 differently (often "1468과 0036을 모두" as one
+        // item per code) is settled when the company holds every code it names.
+        rule: item.rule.type === "license" ? { type: "licenseCheck", codes: item.rule.anyOf, reason } : { type: "manual", reason },
       });
+      continue;
+    }
+    if (item.rule.type === "general") {
+      const clause = item.rule.clause;
+      // One item per 공통 조항, even when the model listed a clause twice.
+      if (out.some((r) => r.rule.type === "general" && r.rule.clause === clause)) continue;
+      out.push(toRequirement(item, nextId(`general-${clause}`), fileName));
       continue;
     }
     const base = type === "companySize" ? "size" : type === "directProduction" ? "dp" : type;

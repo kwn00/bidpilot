@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CompanySize, DirectProduction, LicenseHolding, Profile, WorkRecord } from "@/lib/domain/types";
 import type { DataMode, SaveProfileResult } from "@/lib/data/source";
-import { CREDIT_GRADES, regionOf } from "@/lib/domain/match";
+import { CREDIT_GRADES, DECLARATIONS, regionOf } from "@/lib/domain/match";
 import { kstParts } from "@/lib/domain/format";
 import { saveProfile as saveProfileAction, toggleWatch as toggleWatchAction } from "@/lib/data/actions";
 import { useToast } from "./app-context";
@@ -119,6 +119,8 @@ export function normalizeProfile(v: unknown, demo: Profile): Profile | null {
     excludes: strs(v.excludes),
     amountMin: Math.max(0, num(v.amountMin, 0)),
     amountMax: Math.max(0, num(v.amountMax, 0)),
+    // Not taken from the demo: a stored profile confirms only what its owner checked.
+    declarations: DECLARATIONS.filter((d) => Array.isArray(v.declarations) && v.declarations.includes(d)),
   };
 }
 

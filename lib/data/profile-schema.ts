@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import type { Profile } from "../domain/types";
-import { CREDIT_GRADES, regionOf } from "../domain/match";
+import { CREDIT_GRADES, DECLARATIONS, regionOf } from "../domain/match";
 
 export const PROFILE_LIMITS = {
   companyName: 100,
@@ -84,6 +84,8 @@ const profileSchema = z
     excludes: z.array(keyword).max(L.tags),
     amountMin: won,
     amountMax: won,
+    // Optional: profiles and clients from before the field existed send none.
+    declarations: z.array(z.enum(DECLARATIONS)).max(DECLARATIONS.length * 2).default([]),
   })
   .refine((p) => p.amountMax > 0 && p.amountMin <= p.amountMax, { path: ["amountMax"], params: { range: true } });
 
@@ -102,6 +104,7 @@ const FIELD: { [k: string]: string } = {
   excludes: "제외 키워드",
   amountMin: "희망 금액대",
   amountMax: "희망 금액대",
+  declarations: "공통 참가자격",
 };
 
 const ITEM: { [k: string]: string } = {
@@ -194,6 +197,7 @@ export function parseProfileInput(input: unknown): ProfileParse {
       excludes: uniq(p.excludes),
       amountMin: p.amountMin,
       amountMax: p.amountMax,
+      declarations: DECLARATIONS.filter((d) => p.declarations.includes(d)),
     },
   };
 }

@@ -38,6 +38,14 @@ import "server-only";
 //   run (200 s of the 300 s function limit), at most MAX_NOTICES per run, 3 at
 //   a time. Downloads and Claude calls in flight are aborted at DEADLINE_MS
 //   (270 s); a notice cut off is left as it was and the next run takes it.
+// - Re-extraction: when a run has room left after those, it takes extracted
+//   notices whose result was made with an earlier EXTRACTION_VERSION
+//   (prompt.ts; extraction_meta.v missing or different), most urgent first, so
+//   a prompt change reaches the stored results within a few runs. A
+//   re-extraction that does not produce a new result never downgrades the
+//   notice: the earlier result stays, and extraction_meta records
+//   upgrade_error and the version (a transient failure gets one more try
+//   first, REEXTRACT_TRIES), so the notice is not taken again.
 // - Each result is written with the admin client, only if the row has not
 //   changed since it was read (updated_at), so a collector refresh that
 //   happened meanwhile is never overwritten with an older reading.
@@ -53,6 +61,7 @@ import { isMissingRelation, isUniqueViolation, logOnce } from "../jobs/pg";
 import { expireStaleRuns, updateRun } from "../jobs/runs";
 import { anthropicConfigured } from "./claude";
 import { CANDIDATE_COLUMNS, extractNotice, type CandidateRow, type NoticeDeps, type NoticeResult } from "./notice";
+import { EXTRACTION_VERSION } from "./prompt";
 import type { ExtractionMetaRecord } from "./types";
 
 /** Hard cap on notices started per run (bounds Claude spend per run). */
@@ -75,6 +84,8 @@ export const FREE_TRANSIENT_FAILURES = 3;
 export const RETRY_LEAD_MARGIN_MINUTES = 30;
 /** This many network-level transient failures in a row stop the run (the outage is not one notice's). */
 export const TRANSIENT_STREAK_STOP = 3;
+/** Tries at re-extracting a notice with the current EXTRACTION_VERSION when every failure was transient. */
+export const REEXTRACT_TRIES = 2;
 const CONCURRENCY = 3;
 /** Do not start a notice with less time than this left before the deadline. */
 const MIN_TIME_FOR_NOTICE_MS = 45_000;
@@ -111,6 +122,12 @@ export interface ExtractSummary {
   gaveUp: number;
   /** Claude calls made. */
   calls: number;
+  /**
+   * Re-extraction of results from an earlier EXTRACTION_VERSION (included in the
+   * counts above): queued, written with a new result, and kept as they were
+   * because the new attempt failed.
+   */
+  reextract: { candidates: number; updated: number; kept: number };
   note: string | null;
   durationMs: number;
 }
@@ -118,8 +135,10 @@ export interface ExtractSummary {
 export function describeExtract(s: ExtractSummary): string {
   if (s.status === "skipped") return `extract skipped: ${s.note ?? ""}`;
   const b = s.byStatus;
+  const r = s.reextract;
   return [
     `extract ${s.status}: ${s.candidates} candidates, ${s.processed} done (extracted ${b.extracted}, failed ${b.failed} of which transient ${s.transient}, unsupported ${b.unsupported}, gave up ${s.gaveUp})`,
+    r.candidates > 0 ? `re-extract ${r.candidates} queued (${r.updated} updated, ${r.kept} kept the earlier result)` : "",
     `${s.written} written, ${s.conflicts} conflicts, ${s.deferred} deferred, ${s.calls} Claude calls, ${Math.round(s.durationMs / 1000)}s`,
     s.note ? `note: ${s.note}` : "",
   ]
@@ -129,9 +148,25 @@ export function describeExtract(s: ExtractSummary): string {
 
 type MetaRow = Pick<CandidateRow, "requirements_status" | "extraction_meta">;
 
-function metaField(row: MetaRow, key: "attempts" | "transient" | "next_retry_at"): unknown {
+function metaObject(row: MetaRow): { [k: string]: unknown } {
   const meta = row.extraction_meta;
-  return meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as { [k: string]: unknown })[key] : undefined;
+  return meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as { [k: string]: unknown }) : {};
+}
+
+function metaField(row: MetaRow, key: "attempts" | "transient" | "next_retry_at" | "v" | "upgrade_tries"): unknown {
+  return metaObject(row)[key];
+}
+
+/** The EXTRACTION_VERSION a stored result records, or null (results from before version 2 record none). */
+export function versionOf(row: MetaRow): number | null {
+  const v = metaField(row, "v");
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** Failed re-extraction tries with the current version so far. */
+function reextractTriesOf(row: MetaRow): number {
+  const n = metaField(row, "upgrade_tries");
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
 }
 
 /**
@@ -180,6 +215,13 @@ export function isCandidate(row: CandidateRow, minCloseIso: string, now: Date): 
   if (row.requirements_status !== "failed" || attemptsOf(row) >= MAX_ATTEMPTS) return false;
   const retryAt = retryAtOf(row);
   return retryAt === null || retryAt < now.getTime();
+}
+
+/** True when an extracted notice's result predates EXTRACTION_VERSION and it is still worth a call (the query filters the same). */
+export function isReextractCandidate(row: CandidateRow, minCloseIso: string): boolean {
+  if (/취소/.test(row.notice_kind ?? "")) return false;
+  if (!row.close_at || Date.parse(row.close_at) < Date.parse(minCloseIso)) return false;
+  return row.requirements_status === "extracted" && versionOf(row) !== EXTRACTION_VERSION;
 }
 
 async function recentRun(db: AdminClient, now: Date): Promise<boolean> {
@@ -261,6 +303,35 @@ async function loadQueue(db: AdminClient, now: Date, fetchLimit: number, log: (l
   return ((rows ?? []) as unknown as CandidateRow[]).filter((r) => isCandidate(r, minClose, now));
 }
 
+/**
+ * Extracted notices whose result predates EXTRACTION_VERSION, most urgent first.
+ * Optional work: when they cannot be read (no bids_current, a filter the server
+ * rejects, a database error) the run goes on without them.
+ */
+async function loadReextract(db: AdminClient, now: Date, limit: number, log: (line: string) => void): Promise<CandidateRow[]> {
+  if (limit <= 0) return [];
+  const minClose = new Date(now.getTime() + MIN_LEAD_HOURS * 3_600_000).toISOString();
+  const settled = new Date(now.getTime() - SETTLE_MINUTES * 60_000).toISOString();
+  const { data, error } = await db
+    .from("bids_current")
+    .select(CANDIDATE_COLUMNS)
+    .eq("is_sw", true)
+    .eq("cancelled", false)
+    .eq("requirements_status", "extracted")
+    // v is missing on results from before version 2; ->> of a missing key is null, which neq never matches.
+    .or(`extraction_meta->>v.is.null,extraction_meta->>v.neq.${EXTRACTION_VERSION}`)
+    .gte("close_at", minClose)
+    .lt("updated_at", settled)
+    .order("close_at", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(limit);
+  if (error) {
+    logOnce("extract-reextract-query", `[extract] 재추출 대상을 읽지 못해 건너뜀(${error.code ?? error.message.slice(0, 160)})`, log);
+    return [];
+  }
+  return ((data ?? []) as unknown as CandidateRow[]).filter((r) => isReextractCandidate(r, minClose));
+}
+
 export async function runExtract(options: ExtractOptions = {}): Promise<ExtractSummary> {
   const started = Date.now();
   const now = options.now ?? new Date();
@@ -284,6 +355,7 @@ export async function runExtract(options: ExtractOptions = {}): Promise<ExtractS
     transient: 0,
     gaveUp: 0,
     calls: 0,
+    reextract: { candidates: 0, updated: 0, kept: 0 },
     note: null,
     durationMs: 0,
   };
@@ -317,14 +389,51 @@ export async function runExtract(options: ExtractOptions = {}): Promise<ExtractS
   const notes: string[] = [];
   try {
     // A few more than the cap: a row can still drop out on the client-side check.
-    const queue = (await loadQueue(db, now, limit * 2, log)).slice(0, limit);
+    const fresh = (await loadQueue(db, now, limit * 2, log)).slice(0, limit);
+    // Results from an earlier prompt version fill the room the new notices leave.
+    const reextract = await loadReextract(db, now, limit - fresh.length, log);
+    const queue = [...fresh, ...reextract];
     summary.candidates = queue.length;
+    summary.reextract.candidates = reextract.length;
 
     const elapsed = () => Date.now() - started;
     const deadline = AbortSignal.timeout(Math.max(1_000, deadlineMs - elapsed()));
     let stop: string | null = null;
     /** Network-level failures in a row (NoticeResult.network); any other result ends the streak. */
     let networkStreak = 0;
+
+    /**
+     * A re-extraction that produced no new result: keep the notice's earlier result and
+     * record why, with the current version unless a transient failure has a try left.
+     */
+    const keepEarlier = async (row: CandidateRow, result: NoticeResult, transient: boolean) => {
+      const tries = reextractTriesOf(row) + 1;
+      const tryAgain = transient && tries < REEXTRACT_TRIES;
+      const meta = {
+        ...metaObject(row),
+        upgrade_error: result.meta.error ?? "알 수 없는 오류",
+        upgrade_tries: tries,
+        ...(tryAgain ? {} : { v: EXTRACTION_VERSION }),
+      };
+      // updated_at stays: the notice itself did not change.
+      const { data: written, error: writeError } = await db
+        .from("bids")
+        .update({ extraction_meta: toJson(meta) })
+        .eq("id", row.id)
+        .eq("updated_at", row.updated_at)
+        .select("id");
+      if (writeError) {
+        notes.push(`${row.id} 저장 실패: ${writeError.message}`);
+        return;
+      }
+      if (!written || written.length === 0) {
+        summary.conflicts++;
+        return;
+      }
+      summary.written++;
+      summary.reextract.kept++;
+      log(`[extract] ${row.id}: re-extract ${result.status} (${meta.upgrade_error}), earlier result kept${tryAgain ? ", one more try" : ""}`);
+    };
 
     const handle = async (row: CandidateRow, result: NoticeResult) => {
       if (result.calledClaude) summary.calls++;
@@ -339,7 +448,6 @@ export async function runExtract(options: ExtractOptions = {}): Promise<ExtractS
         return;
       }
       summary.processed++;
-      if (result.status === "extracted" || result.status === "failed" || result.status === "unsupported") summary.byStatus[result.status]++;
 
       const failed = result.status === "failed";
       const transient = failed && result.transient === true;
@@ -350,6 +458,13 @@ export async function runExtract(options: ExtractOptions = {}): Promise<ExtractS
       } else {
         networkStreak = 0;
       }
+
+      const reextracting = row.requirements_status === "extracted";
+      if (reextracting && result.status !== "extracted") {
+        await keepEarlier(row, result, transient);
+        return;
+      }
+      if (result.status === "extracted" || result.status === "failed" || result.status === "unsupported") summary.byStatus[result.status]++;
 
       let attempts = attemptsOf(row) + 1;
       let transients = transientOf(row);
@@ -379,6 +494,7 @@ export async function runExtract(options: ExtractOptions = {}): Promise<ExtractS
         return;
       }
       summary.written++;
+      if (reextracting) summary.reextract.updated++;
       if (gaveUp) summary.gaveUp++;
       const attemptNote = failed
         ? `, attempt ${attempts}/${MAX_ATTEMPTS}${transient ? `, transient ${transients}` : ""}${gaveUp ? ", no more retries" : `, retry after ${meta.next_retry_at}`}`

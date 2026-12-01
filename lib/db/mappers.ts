@@ -17,7 +17,7 @@ import type {
   Requirement,
   RequirementsStatus,
 } from "../domain/types";
-import { regionOf } from "../domain/match";
+import { DECLARATIONS, GENERAL_CLAUSES, regionOf } from "../domain/match";
 import type { BidInsert, BidRow, Json, PrespecInsert, PrespecRow } from "./types";
 
 // ---- small coercions -----------------------------------------------------------
@@ -63,6 +63,7 @@ const text = z.string().trim().min(1);
 
 const ruleSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("license"), anyOf: z.array(text).min(1) }),
+  z.object({ type: z.literal("licenseCheck"), codes: z.array(text).min(1), reason: text }),
   z.object({ type: z.literal("region"), allowed: z.union([z.literal("nationwide"), z.array(text).min(1)]) }),
   z.object({ type: z.literal("companySize"), allowed: z.array(z.enum(["micro", "small", "medium", "large"])).min(1) }),
   z.object({ type: z.literal("directProduction"), product: text }),
@@ -73,8 +74,22 @@ const ruleSchema = z.discriminatedUnion("type", [
     withinYears: z.number().int().positive(),
   }),
   z.object({ type: z.literal("credit"), minGrade: text }),
+  z.object({ type: z.literal("general"), clause: z.enum(GENERAL_CLAUSES) }),
   z.object({ type: z.literal("manual"), reason: text }),
 ]);
+
+/**
+ * The collector wrote 복수 업종 제한 as a manual item before licenseCheck
+ * existed; notices that have not changed since still carry it. Read it as the
+ * rule it stands for (codes from its reason), so the engine can settle it.
+ */
+function upgradeLegacy(r: Requirement): Requirement {
+  if (r.id !== "license-combo" || r.rule.type !== "manual") return r;
+  const reason = r.rule.reason;
+  const listed = /업종 제한이 여러 개\(([\d,\s]+)\)/.exec(reason)?.[1];
+  const codes = [...new Set((listed ?? "").split(",").map((c) => c.trim()).filter((c) => /^\d{4}$/.test(c)))];
+  return codes.length >= 2 ? { ...r, rule: { type: "licenseCheck", codes, reason } } : r;
+}
 
 /** zod schema for one domain Requirement (also useful to validate model output). */
 export const requirementSchema = z.object({
@@ -111,7 +126,7 @@ export function parseRequirements(value: unknown): Requirement[] {
       dropped++;
       continue;
     }
-    const r: Requirement = parsed.data;
+    const r: Requirement = upgradeLegacy(parsed.data);
     const n = (seen.get(r.id) ?? 0) + 1;
     seen.set(r.id, n);
     out.push(n === 1 ? r : { ...r, id: `${r.id}-${n}` });
@@ -327,5 +342,7 @@ export function profileFromJson(value: unknown, fallback: Profile): Profile | nu
     excludes: strings(v.excludes),
     amountMin: amountMin !== null && amountMin >= 0 ? amountMin : fallback.amountMin,
     amountMax: amountMax !== null && amountMax > 0 ? amountMax : fallback.amountMax,
+    // Not taken from the fallback: a stored profile confirms only what its owner checked.
+    declarations: DECLARATIONS.filter((d) => Array.isArray(v.declarations) && v.declarations.includes(d)),
   };
 }

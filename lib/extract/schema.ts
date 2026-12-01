@@ -13,7 +13,7 @@
 
 import { z } from "zod";
 import type { CompanySize, Requirement, RequirementRule } from "../domain/types";
-import { CREDIT_GRADES, REGIONS, regionOf } from "../domain/match";
+import { CREDIT_GRADES, GENERAL_CLAUSES, REGIONS, regionOf } from "../domain/match";
 import { findQuote } from "./text";
 
 // ---- what the model returns ---------------------------------------------------------
@@ -47,13 +47,17 @@ const ruleOut = z.discriminatedUnion("type", [
     minGrade: z.string().describe("최소 신용평가등급(예: BBB-)"),
   }),
   z.object({
+    type: z.literal("general"),
+    clause: z.enum(GENERAL_CLAUSES).describe("공통 조항의 종류. 정의는 시스템 프롬프트의 general 항목"),
+  }),
+  z.object({
     type: z.literal("manual"),
     reason: z.string().describe("자동 판정할 수 없는 이유와 확인할 내용, 한 문장"),
   }),
 ]);
 
 const requirementOut = z.object({
-  title: z.string().describe("짧은 항목명(예: 중소기업자간 경쟁, 직접생산확인, 수행 실적)"),
+  title: z.string().describe("짧은 항목명(예: 중소기업자간 경쟁, 직접생산확인, 수행 실적, 부정당업자 제재)"),
   rule: ruleOut,
   source: z.object({
     label: z.string().describe("파일 이름과 조항·쪽(예: 입찰공고문.hwp 제3조 2항)"),
@@ -169,6 +173,8 @@ export function normalizeRule(rule: z.infer<typeof ruleOut>): { rule: Requiremen
       if (!CREDIT_GRADES.includes(grade)) return { rule: manual(`신용평가등급 기준(${line(rule.minGrade).slice(0, 20)})을 해석하지 못함. 공고문에서 확인`), downgraded: true };
       return { rule: { type: "credit", minGrade: grade }, downgraded: false };
     }
+    case "general":
+      return { rule: { type: "general", clause: rule.clause }, downgraded: false };
     case "manual":
       return { rule: manual(rule.reason), downgraded: false };
   }

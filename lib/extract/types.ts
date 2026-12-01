@@ -42,6 +42,15 @@ export interface ExtractedDoc {
  */
 export type ExtractionMetaRecord = Omit<ExtractionMeta, "files"> & {
   files: (FileOutcome & { sentChars?: number })[];
+  /**
+   * EXTRACTION_VERSION (prompt.ts) the notice was last processed with; missing
+   * on results from before version 2. On an extracted notice it may be newer
+   * than its requirements: a re-extraction that failed keeps the earlier
+   * result and records the version and `upgrade_error`, so it is not retried.
+   */
+  v?: number;
+  /** Why the latest re-extraction of an extracted notice failed (its earlier result was kept). */
+  upgrade_error?: string;
   /** Model items dropped because they failed validation or their quote was not found. */
   dropped?: number;
   /** Model items whose rule was turned into a manual check. */

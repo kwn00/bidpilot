@@ -121,6 +121,8 @@ function ruleKey(rule: RequirementRule): string {
   switch (rule.type) {
     case "license":
       return `license:${[...rule.anyOf].sort().join(",")}`;
+    case "licenseCheck":
+      return `licenseCheck:${[...rule.codes].sort().join(",")}`;
     case "region":
       return `region:${rule.allowed === "nationwide" ? "nationwide" : [...rule.allowed].sort().join(",")}`;
     case "manual":

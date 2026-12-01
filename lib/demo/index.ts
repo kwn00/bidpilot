@@ -155,6 +155,7 @@ function seeds(now: Date): { profile: Profile; bids: BidSeed[]; prespecs: Prespe
     excludes: ["하드웨어"],
     amountMin: 30_000_000,
     amountMax: 800_000_000,
+    declarations: ["registration", "disqualification", "conglomerate"],
   };
 
   const bids: BidSeed[] = [

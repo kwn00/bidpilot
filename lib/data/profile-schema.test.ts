@@ -84,6 +84,15 @@ describe("parseProfileInput", () => {
     );
   });
 
+  it("declarations: optional for older clients, de-duplicated in form order, unknown values rejected", () => {
+    const { declarations: _omit, ...older } = base();
+    const r = parseProfileInput(older);
+    expect(r.ok && r.profile.declarations).toEqual([]);
+    const mixed = parseProfileInput({ ...base(), declarations: ["conglomerate", "registration", "conglomerate"] });
+    expect(mixed.ok && mixed.profile.declarations).toEqual(["registration", "conglomerate"]);
+    expect(errorOf({ ...base(), declarations: ["jointBanned"] })).toBe("공통 참가자격 1번째 항목을 확인해 주세요.");
+  });
+
   it("rejects non-objects", () => {
     expect(errorOf(null)).toBe("프로필을 확인해 주세요.");
     expect(errorOf("x")).toBe("프로필을 확인해 주세요.");
@@ -116,6 +125,7 @@ describe("parseProfileInput", () => {
       excludes: Array.from({ length: L.tags }, (_, i) => `${i}${s(L.keyword - 2)}`),
       amountMin: 0,
       amountMax: L.amount,
+      declarations: ["registration", "disqualification", "conglomerate"],
     };
     const r = parseProfileInput(big);
     expect(r.ok).toBe(true);

@@ -119,6 +119,26 @@ describe("parseRequirements", () => {
     expect(out[1].rule.type).toBe("manual");
   });
 
+  it("reads general and licenseCheck rules, rejecting unknown clauses", () => {
+    const general = { ...good, id: "g", rule: { type: "general", clause: "disqualification" } };
+    const combo = { ...good, id: "license-combo", rule: { type: "licenseCheck", codes: ["1468", "0036"], reason: "공고문에서 확인" } };
+    const badClause = { ...good, id: "g2", rule: { type: "general", clause: "anything" } };
+    const out = parseRequirements([general, combo, badClause]);
+    expect(out.slice(0, 2)).toEqual([general, combo]);
+    expect(out[2].id).toBe("requirements-invalid");
+  });
+
+  it("upgrades the collector's legacy 복수 업종 제한 manual item to licenseCheck", () => {
+    const reason = "업종 제한이 여러 개(0036, 1468). 모두 필요한지 하나만 필요한지 공고문에서 확인";
+    const legacy = { ...good, id: "license-combo", title: "복수 업종 제한", rule: { type: "manual", reason } };
+    expect(parseRequirements([legacy])[0].rule).toEqual({ type: "licenseCheck", codes: ["0036", "1468"], reason });
+    // Anything it cannot read stays the manual item it was.
+    const odd = { ...legacy, rule: { type: "manual", reason: "업종 제한이 여러 개(정보통신공사업)" } };
+    expect(parseRequirements([odd])[0].rule.type).toBe("manual");
+    const other = { ...legacy, id: "x-manual" };
+    expect(parseRequirements([other])[0].rule.type).toBe("manual");
+  });
+
   it("renames duplicate ids and ignores non-arrays", () => {
     expect(parseRequirements([good, good]).map((r) => r.id)).toEqual(["license", "license-2"]);
     expect(parseRequirements({ not: "an array" })).toEqual([]);
@@ -205,6 +225,12 @@ describe("profileFromJson", () => {
     expect(p?.records).toEqual([{ id: "r1", title: "실적", agency: "", amount: 100_000_000, year: 2025, keywords: ["유지관리"] }]);
     expect(p?.interests).toEqual(["유지관리"]);
     expect(p?.amountMax).toBe(demo.profile.amountMax);
+    // A stored profile without declarations confirms nothing, whatever the fallback has.
+    expect(p?.declarations).toEqual([]);
+    expect(profileFromJson({ declarations: ["conglomerate", "x", "registration"] }, demo.profile)?.declarations).toEqual([
+      "registration",
+      "conglomerate",
+    ]);
     expect(profileFromJson("x", demo.profile)).toBeNull();
   });
 });
