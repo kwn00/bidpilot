@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-const LINK_ERROR = "로그인 링크가 만료됐거나 이미 사용됐어요. 메일을 요청한 브라우저에서 열었는지 확인하고, 새 링크를 받아 주세요.";
+const LINK_ERROR = "로그인 링크가 만료됐거나 이미 사용됐어요. 새 코드를 받아 메일에 있는 6자리 숫자로 로그인해 주세요.";
 
 type SearchParams = Promise<{ [key: string]: string | string[] | undefined }>;
 
@@ -120,7 +120,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
         lede={
           inviteOnly
             ? "지금은 초대받은 이메일 주소로만 로그인할 수 있어요. 초대가 필요하면 관리자에게 요청해 주세요. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
-            : "메일로 받은 링크를 누르면 로그인됩니다. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
+            : "메일로 받은 6자리 코드를 입력하면 로그인됩니다. 비밀번호는 필요 없습니다. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
         }
       />
       <div className={styles.wrap}>

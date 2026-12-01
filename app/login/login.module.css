@@ -88,6 +88,19 @@
 }
 
 /* .link-btn is inline; make the tap area 44px tall. */
+.codeForm {
+  display: grid;
+  gap: 12px;
+}
+
+.code {
+  max-width: 14ch;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.25em;
+}
+
 .again {
   display: inline-flex;
   align-items: center;

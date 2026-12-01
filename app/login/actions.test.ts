@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signupsOpen } from "./signups";
 
 const signInWithOtp = vi.fn();
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ auth: { signInWithOtp } }) }));
+const verifyOtp = vi.fn();
+const redirect = vi.fn((path: string) => {
+  throw Object.assign(new Error("NEXT_REDIRECT"), { path });
+});
+vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ auth: { signInWithOtp, verifyOtp } }) }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ origin: "https://bidpilot.example" }) }));
+vi.mock("next/navigation", () => ({ redirect: (path: string) => redirect(path) }));
 
-const { requestMagicLink } = await import("./actions");
+const { requestMagicLink, verifyLoginCode } = await import("./actions");
 
 const form = (email: string) => {
   const f = new FormData();
@@ -33,6 +38,8 @@ async function closedRequest(email: string): Promise<{ state: Awaited<ReturnType
 
 beforeEach(() => {
   signInWithOtp.mockReset();
+  verifyOtp.mockReset();
+  redirect.mockClear();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
 });
@@ -143,5 +150,64 @@ describe("signupsOpen", () => {
     expect(signupsOpen({ BIDPILOT_SIGNUPS: "open" })).toBe(true);
     expect(signupsOpen({ BIDPILOT_SIGNUPS: " Closed " })).toBe(false);
     expect(signupsOpen({ BIDPILOT_SIGNUPS: "no" })).toBe(false);
+  });
+});
+
+describe("verifyLoginCode", () => {
+  const codeForm = (code: string, email = "a@example.com", next = "/watchlist") => {
+    const f = new FormData();
+    f.set("email", email);
+    f.set("code", code);
+    f.set("next", next);
+    return f;
+  };
+  const idle = { status: "idle" as const };
+
+  it("signs in with the code and goes to ?next", async () => {
+    verifyOtp.mockResolvedValue({ error: null });
+    await expect(verifyLoginCode(idle, codeForm(" 123 456 "))).rejects.toMatchObject({ path: "/watchlist" });
+    expect(verifyOtp).toHaveBeenCalledWith({ email: "a@example.com", token: "123456", type: "email" });
+  });
+
+  it("never redirects off-site", async () => {
+    verifyOtp.mockResolvedValue({ error: null });
+    await expect(verifyLoginCode(idle, codeForm("123456", "a@example.com", "https://evil.example/x"))).rejects.toMatchObject({ path: "/" });
+  });
+
+  it("checks the code's shape before calling Supabase", async () => {
+    for (const bad of ["", "12345", "12a456", "12345678901"]) {
+      expect(await verifyLoginCode(idle, codeForm(bad))).toMatchObject({ status: "error", error: expect.stringContaining("6자리") });
+    }
+    expect(await verifyLoginCode(idle, codeForm("123456", "not-an-email"))).toMatchObject({ status: "error" });
+    expect(verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("gives one answer for a wrong, used or expired code and an unknown address", async () => {
+    const answers = new Set<string>();
+    for (const err of [apiError(403, "otp_expired", "Token has expired or is invalid"), apiError(401, "invalid_credentials"), noAccount]) {
+      verifyOtp.mockResolvedValueOnce({ error: err });
+      const s = await verifyLoginCode(idle, codeForm("123456"));
+      expect(s.status).toBe("error");
+      answers.add(s.error!);
+    }
+    expect(answers.size).toBe(1);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("says when there were too many tries or Auth is unreachable", async () => {
+    verifyOtp.mockResolvedValueOnce({ error: apiError(429, "over_request_rate_limit") });
+    expect((await verifyLoginCode(idle, codeForm("123456"))).error).toContain("너무 많이");
+    verifyOtp.mockResolvedValueOnce({ error: unreachable });
+    expect((await verifyLoginCode(idle, codeForm("123456"))).error).toContain("연결하지 못했어요");
+  });
+
+  it("logs only the error code, never the address or the digits", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    verifyOtp.mockResolvedValueOnce({ error: apiError(403, "otp_expired") });
+    await verifyLoginCode(idle, codeForm("654321", "secret@example.com"));
+    const logged = warn.mock.calls.flat().join(" ");
+    expect(logged).toContain("otp_expired");
+    expect(logged).not.toContain("654321");
+    expect(logged).not.toContain("secret@example.com");
   });
 });

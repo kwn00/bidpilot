@@ -1,15 +1,19 @@
 "use server";
 
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { safeNextPath } from "@/lib/supabase/redirect";
 import { signupsOpen } from "./signups";
 
-// Sends the magic link. Runs on the server so it works without JavaScript and
-// so the code verifier cookie (PKCE) is set by the same server that later
-// exchanges the code in app/auth/callback/route.ts.
+// Sends the sign-in mail and checks the code from it. Both run on the server, so
+// they work without JavaScript and set the session cookies themselves.
+//
+// The mail carries a one-time code ({{ .Token }}) and a link (docs/AUTH.md 4).
+// The code works on any device: read the mail on a phone, type the code on the
+// PC. The link lands on app/auth/callback/route.ts.
 //
 // With BIDPILOT_SIGNUPS=closed (app/login/signups.ts) no account is created,
 // and the form never tells whether an address has an account. Supabase does
@@ -25,7 +29,11 @@ export type LoginState =
   | { status: "sent"; email: string; error?: undefined }
   | { status: "error"; email: string; error: string };
 
+export type CodeState = { status: "idle" | "error"; error?: string };
+
 const emailSchema = z.email().max(254);
+/** Supabase's Email OTP Length is 6 by default and can be set up to 10. */
+const codeSchema = z.string().regex(/^\d{6,10}$/);
 
 const MSG = {
   invalidEmail: "이메일 주소를 확인해 주세요.",
@@ -36,6 +44,10 @@ const MSG = {
   network: "로그인 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.",
   failed: "메일을 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.",
   unavailable: "이 환경에는 로그인이 설정되어 있지 않아요.",
+  codeFormat: "메일에 있는 6자리 숫자를 입력해 주세요.",
+  codeWrong: "코드가 맞지 않거나 만료됐어요. 숫자를 다시 확인하거나 새 코드를 받아 주세요.",
+  codeTooOften: "코드를 너무 많이 입력했어요. 잠시 뒤 다시 시도해 주세요.",
+  codeFailed: "로그인하지 못했어요. 잠시 뒤 다시 시도해 주세요.",
 } as const;
 
 /** This site's origin, from the request the browser just made. */
@@ -148,4 +160,57 @@ export async function requestMagicLink(_prev: LoginState, formData: FormData): P
     return { status: "error", email: shown, error: messageFor(error) };
   }
   return { status: "sent", email: parsed.data };
+}
+
+function codeMessageFor(error: unknown): string {
+  if (isAuthRetryableFetchError(error)) return MSG.network;
+  if (!isAuthApiError(error)) return MSG.codeFailed;
+  switch (error.code) {
+    case "otp_expired":
+    case "otp_disabled":
+    case "validation_failed":
+    case "user_not_found":
+      return MSG.codeWrong;
+    case "over_request_rate_limit":
+      return MSG.codeTooOften;
+    default:
+      if (error.status === 429) return MSG.codeTooOften;
+      // A wrong or used code comes back as 401/403 ("Token has expired or is invalid").
+      return error.status === 401 || error.status === 403 ? MSG.codeWrong : MSG.codeFailed;
+  }
+}
+
+/**
+ * Signs in with the one-time code from the mail. On success the session
+ * cookies are set and the viewer goes to ?next (a same-origin path only).
+ * A wrong, used or expired code, and an address without an account, all get
+ * the same answer, so the form tells nothing about which addresses exist.
+ */
+export async function verifyLoginCode(_prev: CodeState, formData: FormData): Promise<CodeState> {
+  const rawEmail = formData.get("email");
+  const email = emailSchema.safeParse(typeof rawEmail === "string" ? rawEmail.trim() : "");
+  const rawCode = formData.get("code");
+  // People paste "123 456" or "123-456"; only the digits count.
+  const code = codeSchema.safeParse(typeof rawCode === "string" ? rawCode.replace(/[\s-]/g, "") : "");
+  if (!email.success) return { status: "error", error: MSG.invalidEmail };
+  if (!code.success) return { status: "error", error: MSG.codeFormat };
+
+  const nextRaw = formData.get("next");
+  const next = safeNextPath(typeof nextRaw === "string" ? nextRaw : null);
+
+  const supabase = await createClient();
+  if (!supabase) return { status: "error", error: MSG.unavailable };
+
+  let error: unknown = null;
+  try {
+    ({ error } = await supabase.auth.verifyOtp({ email: email.data, token: code.data, type: "email" }));
+  } catch (err) {
+    error = err;
+  }
+  if (error) {
+    // The code only: never the address or the digits.
+    console.warn("[auth] sign-in code rejected:", codeOf(error));
+    return { status: "error", error: codeMessageFor(error) };
+  }
+  redirect(next);
 }

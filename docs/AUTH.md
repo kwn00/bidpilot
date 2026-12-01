@@ -35,15 +35,23 @@
 - 고객은 **Authentication → Users → Invite user**로 초대합니다.
 - 대시보드 초대 메일의 기본 링크는 서버가 읽을 수 없는 형식(주소의 `#` 뒤 토큰)으로 도착해 바로 로그인되지 않습니다. **Invite user** 템플릿의 링크를 `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=invite`로 바꾸거나, 초대한 고객에게 `/login`에서 같은 주소로 로그인 링크를 받으라고 안내하세요.
 
-## 4. 다른 기기에서 링크 열기 (선택)
+## 4. 메일 템플릿: 6자리 코드와 링크 (필수)
 
-기본 방식(PKCE)에서는 링크를 **요청한 브라우저에서 열어야** 로그인됩니다. 회사 PC에서 요청하고 휴대폰 메일 앱에서 여는 사용자가 많다면 **Confirm signup**과 **Magic Link** 템플릿의 링크를 아래처럼 바꾸면 어느 브라우저에서 열어도 로그인됩니다. `/auth/callback`은 두 방식을 모두 받습니다.
+로그인은 메일로 받은 **6자리 코드**를 로그인 화면에 입력하는 방식입니다. 휴대폰에서 메일을 열고 PC 화면에 숫자만 입력해도 됩니다. 메일의 링크를 눌러도 로그인됩니다.
 
+Supabase 기본 템플릿에는 코드가 없고, 기본 링크(PKCE)는 **요청한 브라우저에서만** 열립니다(시크릿 창이나 다른 기기에서 열면 `pkce_code_verifier_not_found`로 실패). 그래서 **Authentication → Emails**에서 **Magic Link**와 **Confirm signup** 두 템플릿을 아래처럼 바꿉니다. 처음 가입하는 주소는 Confirm signup, 이미 가입한 주소는 Magic Link 메일을 받습니다.
+
+```html
+<h2>입찰파일럿 로그인</h2>
+<p>로그인 화면에 아래 6자리 코드를 입력하세요.</p>
+<p style="font-size:28px;font-weight:700;letter-spacing:6px">{{ .Token }}</p>
+<p>또는 <a href="{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email">이 링크를 눌러 로그인</a>하세요.</p>
+<p>코드와 링크는 한 번만 쓸 수 있고 1시간 뒤 만료됩니다. 요청하지 않았다면 이 메일은 무시하세요.</p>
 ```
-{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email
-```
 
-앱이 보내는 `RedirectTo`에는 항상 `?next=`가 붙어 있어서 `&`로 이어 붙일 수 있습니다. 바꾼 뒤에는 미리보기 배포에서 실제로 한 번 로그인해 확인하세요.
+- 앱이 보내는 `RedirectTo`에는 항상 `?next=`가 붙어 있어서 `&`로 이어 붙일 수 있습니다. `/auth/callback`은 이 링크(`token_hash`)와 기본 링크(`code`)를 모두 받습니다.
+- **Authentication → Sign In / Providers → Email**의 Email OTP Length는 기본값 6을 그대로 둡니다. 앱은 6~10자리를 받지만 화면 문구는 6자리 기준입니다. Email OTP Expiration(기본 3600초)을 줄이면 화면의 "1시간" 문구도 바꾸세요(`app/login/LoginForm.tsx`).
+- 코드는 Supabase가 IP별로 확인 횟수를 제한합니다(**Authentication → Rate Limits**의 token verifications). 틀린 코드, 만료된 코드, 가입하지 않은 주소는 화면에서 같은 문구로 답합니다.
 
 ## 5. 데이터베이스
 
