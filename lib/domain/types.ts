@@ -38,13 +38,15 @@ export interface ReqSource {
  * 공통 조항: clauses that nearly every notice repeats and that say nothing
  * about this notice in particular (see GENERAL_CLAUSES in match.ts).
  * - `registration`: 나라장터(조달청) 입찰참가자격 등록, 전자조달 이용자 등록, and the
- *   general 경쟁입찰 참가자격 of the 국가·지방계약법 시행령 (사업자등록 and the like)
- * - `disqualification`: 부정당업자 입찰참가자격 제한, 조세포탈 등 유죄판결, 수의계약
- *   배제사유 and the other statutory grounds for exclusion
- * - `conglomerate`: 대기업, 상호출자제한기업집단 소속, 대기업과 지배·종속 관계 (a 중견기업
- *   limit is a companySize rule instead)
+ *   general 경쟁입찰 참가자격 of the 국가·지방계약법 시행령 (사업자등록 and the like);
+ *   never a specific 업종 or 면허
+ * - `disqualification`: 부정당업자 입찰참가자격 제한 and 조세포탈 등 유죄판결, grounds
+ *   that hold for the company as a whole. Limits that depend on the ordering
+ *   agency (이해충돌방지법 수의계약 제한, 수의계약 배제사유) stay manual.
+ * - `conglomerate`: 대기업, 상호출자제한기업집단 소속, 대기업과 지배·종속 관계; settled
+ *   by the declaration only for a 중소기업 profile (match.ts)
  * - `jointBanned`: 공동수급(공동계약) 불가: only a solo bid is allowed
- * - `swBusiness`: 소프트웨어사업자 신고 (소프트웨어 진흥법 제24조)
+ * - `swBusiness`: 소프트웨어사업자 신고 in general (소프트웨어 진흥법), no 사업 구분 named
  */
 export type GeneralClause = "registration" | "disqualification" | "conglomerate" | "jointBanned" | "swBusiness";
 

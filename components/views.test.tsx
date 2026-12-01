@@ -303,6 +303,20 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
     expect(html).not.toMatch(/id="declare-registration" checked=""/);
     expect(html).toContain("나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.");
   });
+
+  it("a new account starts from the demo company with every box unticked", () => {
+    const html = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(html).toContain('id="declare-registration"');
+    expect(html).not.toMatch(/id="declare-[a-z]+" checked=""/);
+  });
 });
 
 describe("LoadFailed", () => {
@@ -365,8 +379,10 @@ describe("normalizing stored workspace data", () => {
     expect(p!.records[0]).toMatchObject({ amount: 1000, year: 2025, keywords: [] });
     expect(p!.interests).toEqual(["유지관리"]);
     expect(p!.amountMin).toBe(0);
-    // Saved before declarations existed: confirms nothing, though the demo company confirms all.
+    // Saved before declarations existed: confirms nothing, even over a template that did.
     expect(p!.declarations).toEqual([]);
+    const confirmingTemplate = { ...profile, declarations: ["registration" as const, "disqualification" as const, "conglomerate" as const] };
+    expect(normalizeProfile({ companyName: "우리 회사" }, confirmingTemplate)!.declarations).toEqual([]);
     expect(normalizeProfile({ declarations: ["conglomerate", "nope", "registration"] }, profile)!.declarations).toEqual(["registration", "conglomerate"]);
     expect(normalizeProfile("nope", profile)).toBeNull();
     expect(normalizeWatchlist(["b01", 2, "b01"])).toEqual(["b01"]);

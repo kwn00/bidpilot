@@ -85,8 +85,8 @@ export const DECLARATIONS = ["registration", "disqualification", "conglomerate"]
 /** The profile checkbox sentence for each declaration. */
 export const DECLARATION_LABEL: { [K in Declaration]: string } = {
   registration: "나라장터(조달청) 입찰참가자격 등록을 마쳤습니다.",
-  disqualification: "부정당업자 입찰참가자격 제한, 조세포탈 유죄판결 같은 입찰 참가 제한 사유가 없습니다.",
-  conglomerate: "대기업이 아니며, 상호출자제한기업집단 소속이나 대기업과 지배·종속 관계도 없습니다.",
+  disqualification: "부정당업자 입찰참가자격 제한 기간이 아니며, 조세포탈 등 유죄판결에 따른 입찰 참가 제한도 받고 있지 않습니다.",
+  conglomerate: "대기업·중견기업이 아니며, 상호출자제한기업집단 소속이나 대기업과 지배·종속 관계도 없습니다.",
 };
 
 /** Short name of each declaration, for check notes. */
@@ -263,6 +263,11 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
         return sw
           ? pass(`등록 업종(${sw.name} [${sw.code}])으로 소프트웨어사업자 신고 확인`)
           : unknown("등록 업종에 소프트웨어사업자가 없음. 소프트웨어사업자 신고 여부 확인");
+      }
+      // A 중견기업 is not a 대기업, but SW-sector 대기업 limits often bar it too, and
+      // the profile cannot tell 중견 from 대기업: only a 중소기업 settles it here.
+      if (clause === "conglomerate" && profile.size === "large") {
+        return unknown(`기업 규모(${SIZE_LABEL.large})로는 대기업 참여 제한 해당 여부를 판단할 수 없음. 공고문의 제한 대상 확인`);
       }
       // Profiles stored before declarations existed have none.
       return (profile.declarations ?? []).includes(clause)

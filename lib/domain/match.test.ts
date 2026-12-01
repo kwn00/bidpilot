@@ -281,12 +281,27 @@ describe("공통 조항 (general clauses)", () => {
     req(`g-${clause}`, { type: "general", clause });
   const all = [general("registration"), general("disqualification"), general("conglomerate"), general("jointBanned"), general("swBusiness")];
 
-  it("the demo company has confirmed every declaration, so a notice of only 공통 조항 is 참여가능", () => {
-    const m = matchBid(liveBid({ requirements: [...passing, ...all] }), profile, NOW);
+  const confirmed: Profile = { ...profile, declarations: ["registration", "disqualification", "conglomerate"] };
+
+  it("the demo company confirms nothing: it is every new account's starting form", () => {
+    expect(profile.declarations).toEqual([]);
+    expect(matchBid(liveBid({ requirements: [...passing, ...all] }), profile, NOW).verdict).toBe("check");
+  });
+
+  it("a company that confirmed every declaration gets 참여가능 on a notice of only 공통 조항", () => {
+    const m = matchBid(liveBid({ requirements: [...passing, ...all] }), confirmed, NOW);
     expect(m.verdict).toBe("go");
     expect(check(m, "g-registration").note).toBe("회사 프로필에서 확인함(입찰참가자격 등록)");
     expect(check(m, "g-jointBanned").note).toBe("공동수급 불가: 단독으로 참여하면 해당 없음");
     expect(check(m, "g-swBusiness").note).toBe("등록 업종(소프트웨어사업자(컴퓨터관련서비스사업) [1468])으로 소프트웨어사업자 신고 확인");
+  });
+
+  it("a 중견·대기업 profile never settles the 대기업 limit from the declaration", () => {
+    const large: Profile = { ...confirmed, size: "large" };
+    const c = check(matchBid(liveBid({ requirements: [general("conglomerate")] }), large, NOW), "g-conglomerate");
+    expect(c.status).toBe("unknown");
+    expect(c.note).toBe("기업 규모(중견·대기업)로는 대기업 참여 제한 해당 여부를 판단할 수 없음. 공고문의 제한 대상 확인");
+    expect(check(matchBid(liveBid({ requirements: [general("conglomerate")] }), { ...confirmed, size: "medium" }, NOW), "g-conglomerate").status).toBe("pass");
   });
 
   it("an unconfirmed declaration stays 확인필요 and says where to confirm it", () => {

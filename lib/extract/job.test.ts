@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import { toJson } from "../db/mappers";
-import { attemptsOf, describeExtract, FREE_TRANSIENT_FAILURES, isCandidate, isReextractCandidate, MAX_ATTEMPTS, nextRetryAt, runExtract, transientOf } from "./job";
+import {
+  attemptsOf,
+  describeExtract,
+  FREE_TRANSIENT_FAILURES,
+  isCandidate,
+  isReextractCandidate,
+  MAX_ATTEMPTS,
+  nextRetryAt,
+  REEXTRACT_TRIES,
+  reextractTriesOf,
+  runExtract,
+  transientOf,
+} from "./job";
 import { EXTRACTION_VERSION } from "./prompt";
 import type { CandidateRow } from "./notice";
 import type { ClaudeExtraction } from "./claude";
@@ -459,22 +471,60 @@ describe("re-extraction of results from an earlier prompt version", () => {
     // Only the meta changes: status, requirements and updated_at stay.
     expect(Object.keys(write.payload as object)).toEqual(["extraction_meta"]);
     expect(write.payload).toEqual({
-      extraction_meta: { model: "m", attempts: 1, upgrade_error: "첨부 문서를 읽지 못함", upgrade_tries: 1, v: EXTRACTION_VERSION },
+      extraction_meta: {
+        model: "m",
+        attempts: 1,
+        upgrade_error: "첨부 문서를 읽지 못함",
+        upgrade_v: EXTRACTION_VERSION,
+        upgrade_tries: 1,
+        v: EXTRACTION_VERSION,
+      },
     });
     expect(write.filters).toContainEqual(["eq", "updated_at", "2026-11-30T01:10:00+00:00"]);
   });
 
-  it("a transient failure gets one more try before the version is recorded", async () => {
-    const timeout = { ...notReadable, download: async () => ({ ok: false as const, status: "failed" as const, error: "시간 초과", transient: true }) };
+  type UpgradeMeta = { v?: number; upgrade_v?: number; upgrade_tries: number; upgrade_retry_at?: string };
+  const timeout = { ...notReadable, download: async () => ({ ok: false as const, status: "failed" as const, error: "시간 초과", transient: true }) };
+  const metaWritten = (calls: { op: string; table: string; payload?: unknown }[]) =>
+    (calls.find((c) => c.op === "update" && c.table === "bids")!.payload as { extraction_meta: UpgradeMeta }).extraction_meta;
+
+  it("a transient failure is tried again after a backoff before the version is recorded", async () => {
     const first = twoQueues([], [extracted("B-000", null)]);
-    await runExtract({ db: first.db, deps: timeout, now, log: () => undefined });
-    const meta1 = (first.calls.find((c) => c.op === "update" && c.table === "bids")!.payload as { extraction_meta: { v?: number; upgrade_tries: number } }).extraction_meta;
-    expect(meta1.upgrade_tries).toBe(1);
+    const s1 = await runExtract({ db: first.db, deps: timeout, now, log: () => undefined });
+    // Kept re-extractions stay out of byStatus and transient, so the summary adds up.
+    expect(s1).toMatchObject({ transient: 0, byStatus: { failed: 0 }, reextract: { kept: 1 } });
+    const meta1 = metaWritten(first.calls);
+    expect(meta1).toMatchObject({ upgrade_v: EXTRACTION_VERSION, upgrade_tries: 1, upgrade_retry_at: "2026-11-30T04:40:00.000Z" });
     expect(meta1.v).toBeUndefined();
-    const second = twoQueues([], [extracted("B-000", meta1)]);
-    await runExtract({ db: second.db, deps: timeout, now, log: () => undefined });
-    const meta2 = (second.calls.find((c) => c.op === "update" && c.table === "bids")!.payload as { extraction_meta: { v?: number; upgrade_tries: number } }).extraction_meta;
-    expect(meta2).toMatchObject({ upgrade_tries: 2, v: EXTRACTION_VERSION });
+
+    // Waiting out the backoff: the query and the client check both leave it.
+    const minClose = "2026-11-30T05:40:00.000Z";
+    const waiting = extracted("B-000", meta1);
+    expect(isReextractCandidate(waiting, minClose, new Date("2026-11-30T04:10:00Z"))).toBe(false);
+    expect(isReextractCandidate(waiting, minClose, new Date("2026-11-30T04:41:00Z"))).toBe(true);
+    const query = first.calls.find((c) => c.table === "bids_current" && c.filters.some((f) => f[0] === "eq" && f[2] === "extracted"))!;
+    expect(query.filters).toContainEqual(["or", "extraction_meta->>upgrade_retry_at.is.null,extraction_meta->>upgrade_retry_at.lt.2026-11-30T03:40:00.000Z"]);
+
+    const later = new Date("2026-11-30T04:41:00Z");
+    const second = twoQueues([], [waiting]);
+    await runExtract({ db: second.db, deps: timeout, now: later, log: () => undefined });
+    const meta2 = metaWritten(second.calls);
+    expect(meta2).toMatchObject({ upgrade_tries: 2, upgrade_retry_at: "2026-11-30T08:41:00.000Z" });
+    expect(meta2.v).toBeUndefined();
+
+    const third = twoQueues([], [extracted("B-000", meta2)]);
+    await runExtract({ db: third.db, deps: timeout, now: new Date("2026-11-30T08:42:00Z"), log: () => undefined });
+    const meta3 = metaWritten(third.calls);
+    expect(meta3).toMatchObject({ upgrade_tries: REEXTRACT_TRIES, v: EXTRACTION_VERSION });
+    expect(meta3.upgrade_retry_at).toBeUndefined();
+  });
+
+  it("counts re-extraction tries per version: tries made for an earlier version start over", async () => {
+    const stale = extracted("B-000", { v: EXTRACTION_VERSION - 1, upgrade_v: EXTRACTION_VERSION - 1, upgrade_tries: REEXTRACT_TRIES });
+    expect(reextractTriesOf(stale)).toBe(0);
+    const run = twoQueues([], [stale]);
+    await runExtract({ db: run.db, deps: timeout, now, log: () => undefined });
+    expect(metaWritten(run.calls)).toMatchObject({ upgrade_v: EXTRACTION_VERSION, upgrade_tries: 1, v: EXTRACTION_VERSION - 1 });
   });
 
   it("goes on without re-extraction when it cannot be read", async () => {
@@ -493,12 +543,12 @@ describe("re-extraction of results from an earlier prompt version", () => {
 
   it("isReextractCandidate: extracted, older version, open, not cancelled", () => {
     const minClose = "2026-11-30T05:40:00.000Z";
-    expect(isReextractCandidate(extracted("A-000", null), minClose)).toBe(true);
-    expect(isReextractCandidate(extracted("A-000", { v: 1 }), minClose)).toBe(true);
-    expect(isReextractCandidate(extracted("A-000", { v: EXTRACTION_VERSION }), minClose)).toBe(false);
-    expect(isReextractCandidate({ ...extracted("A-000"), notice_kind: "취소공고" }, minClose)).toBe(false);
-    expect(isReextractCandidate({ ...extracted("A-000"), close_at: "2026-11-30T05:00:00Z" }, minClose)).toBe(false);
-    expect(isReextractCandidate({ ...extracted("A-000"), requirements_status: "failed" }, minClose)).toBe(false);
+    expect(isReextractCandidate(extracted("A-000", null), minClose, now)).toBe(true);
+    expect(isReextractCandidate(extracted("A-000", { v: 1 }), minClose, now)).toBe(true);
+    expect(isReextractCandidate(extracted("A-000", { v: EXTRACTION_VERSION }), minClose, now)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), notice_kind: "취소공고" }, minClose, now)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), close_at: "2026-11-30T05:00:00Z" }, minClose, now)).toBe(false);
+    expect(isReextractCandidate({ ...extracted("A-000"), requirements_status: "failed" }, minClose, now)).toBe(false);
   });
 });
 

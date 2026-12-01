@@ -353,7 +353,8 @@ export interface LicenseInfo {
  * - One restricted 업종 (plus its 허용업종): one `license` rule, anyOf all codes.
  * - Several restricted 업종: we cannot tell from the rows whether all or any are
  *   needed (제한그룹 semantics UNVERIFIED, spec.ts), so the `license` rule lists
- *   them all and a `manual` item keeps the verdict at 확인필요.
+ *   them all and a `licenseCheck` item over the restricted codes passes only
+ *   when the company holds every one of them; otherwise it stays 확인필요.
  * - Rows without a readable code: a `manual` item quoting them.
  * No rows: no license restriction, no requirement.
  */

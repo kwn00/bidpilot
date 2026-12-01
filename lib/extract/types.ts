@@ -51,6 +51,12 @@ export type ExtractionMetaRecord = Omit<ExtractionMeta, "files"> & {
   v?: number;
   /** Why the latest re-extraction of an extracted notice failed (its earlier result was kept). */
   upgrade_error?: string;
+  /** EXTRACTION_VERSION that upgrade_tries counts tries for. */
+  upgrade_v?: number;
+  /** Failed re-extraction tries for upgrade_v. */
+  upgrade_tries?: number;
+  /** After a transient re-extraction failure: ISO time before which the job does not try again. */
+  upgrade_retry_at?: string;
   /** Model items dropped because they failed validation or their quote was not found. */
   dropped?: number;
   /** Model items whose rule was turned into a manual check. */
