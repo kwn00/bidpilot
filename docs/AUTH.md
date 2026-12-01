@@ -41,12 +41,12 @@
 
 Supabase 기본 템플릿에는 코드가 없고 링크만 있습니다. 그 링크는 요청한 브라우저에서만 로그인되고(시크릿 창이나 다른 기기에서 열면 `pkce_code_verifier_not_found`), 메일 보안 검사기가 링크를 먼저 열면 써 버립니다. 그래서 **Authentication → Emails**에서 **Magic Link**와 **Confirm signup** 두 템플릿을 아래처럼 **코드만** 넣어 바꿉니다. 처음 가입하는 주소는 Confirm signup, 이미 가입한 주소는 Magic Link 메일을 받습니다.
 
-```html
-<h2>입찰파일럿 로그인 코드</h2>
-<p>로그인 화면에 아래 6자리 코드를 입력하세요.</p>
-<p style="font-size:28px;font-weight:700;letter-spacing:6px">{{ .Token }}</p>
-<p>코드는 한 번만 쓸 수 있고 1시간 뒤 만료됩니다. 요청하지 않았다면 이 메일은 무시하세요.</p>
-```
+| 템플릿 | 제목 | 본문 파일 |
+| --- | --- | --- |
+| **Magic link or OTP** | `[입찰파일럿] 로그인 코드` | [`docs/email-templates/login-code.html`](email-templates/login-code.html) |
+| **Confirm signup** | `[입찰파일럿] 가입 확인 코드` | [`docs/email-templates/signup-code.html`](email-templates/signup-code.html) |
+
+본문 편집칸의 **Source**에 파일 내용을 통째로 붙여 넣고 저장합니다. 두 파일 모두 코드(`{{ .Token }}`)와 받는 주소(`{{ .Email }}`)만 쓰고 링크는 없습니다. 템플릿 수정은 **자체 SMTP를 연결해야** 할 수 있습니다(2장).
 
 - 템플릿에 링크(`{{ .ConfirmationURL }}`이나 `token_hash` 링크)를 함께 넣지 마세요. 코드와 링크는 같은 일회용 토큰이라, 메일 검사기가 링크를 열면 코드도 함께 쓸 수 없게 됩니다.
 - **Authentication → Sign In / Providers → Email**의 Email OTP Length는 기본값 6을 그대로 둡니다. 앱은 6~10자리를 받지만 화면 문구는 6자리 기준입니다. Email OTP Expiration(기본 3600초)을 바꾸면 `app/login/LoginForm.tsx`의 "1시간" 문구도 고치세요.

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>입찰파일럿 가입 확인 코드</title>
+</head>
+<body style="margin:0;padding:0;background-color:#eef1f6;-webkit-text-size-adjust:100%;">
+<!-- 받은편지함 미리보기 문구 -->
+<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;">가입 확인 코드 {{ .Token }} · 1시간 안에 한 번만 쓸 수 있어요.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#eef1f6;">
+  <tr>
+    <td align="center" style="padding:40px 16px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;">
+
+        <!-- 로고 -->
+        <tr>
+          <td style="padding:0 4px 20px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="30" height="30" align="center" valign="middle" style="width:30px;height:30px;background-color:#2b44d4;border-radius:9px;color:#ffffff;font-family:Arial,sans-serif;font-size:17px;font-weight:700;line-height:30px;">&#10003;</td>
+                <td style="padding-left:10px;font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;font-size:17px;font-weight:700;color:#101626;letter-spacing:-0.2px;">입찰<span style="color:#2b44d4;">파일럿</span></td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+
+        <!-- 본문 카드 -->
+        <tr>
+          <td style="background-color:#ffffff;border:1px solid #dde2ea;border-radius:16px;padding:32px 26px 28px;word-break:keep-all;overflow-wrap:break-word;font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;">
+            <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#2b44d4;letter-spacing:0.2px;">가입 확인 코드</p>
+            <h1 style="margin:0 0 12px;font-size:22px;line-height:1.45;font-weight:700;color:#101626;letter-spacing:-0.3px;">입찰파일럿에 오신 걸 환영해요</h1>
+            <p style="margin:0 0 24px;font-size:15px;line-height:1.7;color:#454e63;">아래 6자리 숫자를 로그인 화면의 <strong style="color:#101626;">로그인 코드</strong> 칸에 입력하면 가입이 끝나고 바로 로그인돼요. 휴대폰에서 메일을 보고 PC에 입력해도 괜찮아요.</p>
+
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td align="center" style="background-color:#e7ebff;border:1px solid #cdd5ff;border-radius:12px;padding:22px 12px;">
+                  <span style="font-family:'SFMono-Regular',Menlo,Consolas,'Liberation Mono','Courier New',monospace;font-size:36px;font-weight:700;letter-spacing:10px;color:#101626;">{{ .Token }}</span>
+                </td>
+              </tr>
+            </table>
+
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;">
+              <tr>
+                <td style="font-size:13px;line-height:1.7;color:#5f687d;">
+                  &#9201;&#65039; <strong style="color:#454e63;">1시간</strong> 안에 <strong style="color:#454e63;">한 번만</strong> 쓸 수 있어요.<br>
+                  새 코드를 받으면 이 코드는 더 이상 쓸 수 없어요.
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+
+        <!-- 안내 -->
+        <tr>
+          <td style="padding:20px 8px 0;word-break:keep-all;overflow-wrap:break-word;font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;font-size:12px;line-height:1.8;color:#7b8498;">
+            이 메일은 <span style="color:#454e63;">{{ .Email }}</span> 주소로 요청된 가입 확인 코드예요. 직접 요청하지 않았다면 이 메일은 무시하세요. 코드는 다른 사람에게 알려 주지 마세요. 입찰파일럿은 전화나 메시지로 코드를 묻지 않아요.
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 8px 0;word-break:keep-all;font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif;font-size:12px;color:#9aa1b2;">
+            입찰파일럿 · 나라장터 SW 공고 참여 판단 도구
+          </td>
+        </tr>
+
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>
