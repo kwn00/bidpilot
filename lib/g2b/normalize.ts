@@ -199,15 +199,58 @@ export interface SwClass {
   ambiguous: boolean;
 }
 
+/** 공공조달분류 대분류 of IT work. Every notice in it is SW work for this product. */
+export const ICT_CATEGORY = "ICT 서비스";
+
+/**
+ * Title words that mean IT work even when the notice is filed under another 대분류
+ * (an agency may file "홈페이지 유지관리" under 매체제작). Generic words such as 시스템,
+ * 유지보수, AI, 플랫폼 or 프로그램 are not enough there: in the first live run they let
+ * through 시설물 maintenance, 여행 programmes, 건축 설계 and 홍보 work.
+ */
+const IT_WORK_OUTSIDE_ICT = /소프트웨어|홈페이지|누리집|정보시스템|전산시스템|전자정부/g;
+/**
+ * Outside ICT, building or improving software also counts: a system, platform, app or DB
+ * word followed closely by 개발 / 고도화 / 구축 ("통합학습지원시스템 고도화 개발"), or a
+ * platform, app or software word followed by 유지보수 / 유지관리 ("참여플랫폼 시스템
+ * 유지보수"). "시스템 … 유지보수" alone is left out: outside ICT it is mostly equipment.
+ * NOT_SW_CONTEXT drops courses, events, construction, design and 감리 that use the same words.
+ */
+const IT_BUILD_OUTSIDE_ICT =
+  /(?:시스템|플랫폼|소프트웨어|프로그램|어플리케이션|애플리케이션|웹사이트|데이터베이스|앱|(?<![A-Za-z])(?:S\/W|SW|DB|GIS)(?![A-Za-z]))[^,()[\]]{0,8}?(?:고도화|개발|구축)/;
+const IT_UPKEEP_OUTSIDE_ICT =
+  /(?:플랫폼|소프트웨어|어플리케이션|애플리케이션|웹사이트|앱|(?<![A-Za-z])(?:S\/W|SW)(?![A-Za-z]))[^,()[\]]{0,10}?(?:유지보수|유지관리)/;
+const NOT_SW_CONTEXT = /과정|교육|연수|체험|탐방|대회|캠프|공모|설계|감리|건립|공사|조성|시뮬레이터/;
+
 export function classifySw(item: G2bItem, licenseCodes: readonly string[]): SwClass {
   const reasons: string[] = [];
   if (field(item, BID_FIELDS.infoBiz)?.toUpperCase() === "Y") reasons.push("정보화사업");
   if (field(item, BID_FIELDS.swBiz)?.toUpperCase() === "Y") reasons.push("SW사업");
   if (licenseCodes.includes(SW_LICENSE_CODE)) reasons.push(`업종 ${SW_LICENSE_CODE}`);
+  const category = field(item, BID_FIELDS.categoryLarge)?.trim();
+  if (category === ICT_CATEGORY) {
+    const mid = field(item, BID_FIELDS.categoryMid)?.trim();
+    reasons.push(`분류 '${mid ? `${category} > ${mid}` : category}'`);
+  }
   const title = field(item, BID_FIELDS.title) ?? "";
   const strong = title.match(SW_TITLE_ALL) ?? [];
   const weak = title.match(WEAK_SW_TITLE) ?? [];
   const words = [...new Set([...strong, ...(weak.length > 0 && WEAK_SW_COMPANION.test(title) ? weak : [])])];
+
+  if (category && category !== ICT_CATEGORY) {
+    // Filed outside ICT: only an explicit signal or an unmistakable IT word counts. Title
+    // words still make it worth a per-notice 면허 lookup (a 1468 row would make it SW).
+    const itWords = [...new Set(title.match(IT_WORK_OUTSIDE_ICT) ?? [])];
+    if (itWords.length > 0) reasons.push(`공고명 '${itWords.join("', '")}'`);
+    else if (!NOT_SW_CONTEXT.test(title)) {
+      const work = title.match(IT_BUILD_OUTSIDE_ICT) ?? title.match(IT_UPKEEP_OUTSIDE_ICT);
+      if (work) reasons.push(`공고명 '${work[0].trim()}'`);
+    }
+    const isSw = reasons.length > 0;
+    return { isSw, reasons, ambiguous: !isSw && (words.length > 0 || weak.length > 0) };
+  }
+
+  // ICT 서비스, or no category on the item: the title rules as before.
   const genericOnly = words.length > 0 && words.every((w) => GENERIC_SW_WORDS.has(w));
   const facility = FACILITY_WORK.test(title);
   if (words.length > 0 && !(genericOnly && reasons.length === 0 && facility)) {
@@ -514,7 +557,9 @@ export function normalizeBid(item: G2bItem, facts: NoticeFacts, now: Date): Norm
     local_gov: isLocalGovName(demand ?? undefined) || isLocalGovName(agency),
     posted_at: postedAt,
     question_at: null,
-    close_at: parseKst(field(item, BID_FIELDS.closeAt)),
+    // 직찰 notices (bids handed in at the opening) have no 입찰마감일시; the opening is
+    // then the last moment to bid. 36 of 314 notices in the first live run.
+    close_at: parseKst(field(item, BID_FIELDS.closeAt)) ?? parseKst(field(item, BID_FIELDS.openAt)),
     open_at: parseKst(field(item, BID_FIELDS.openAt)),
     notice_kind: kind,
     changed_at: changedAt(item, ord, postedAt),

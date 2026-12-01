@@ -218,7 +218,7 @@ async function loadQueue(db: AdminClient, now: Date, fetchLimit: number, log: (l
   const size = (logic: boolean) => (logic ? fetchLimit : Math.min(fetchLimit * UNFILTERED_FETCH_FACTOR, UNFILTERED_FETCH_MAX));
   const query = (relation: "bids_current" | "bids", logic: boolean) => {
     if (relation === "bids_current") {
-      const q = db.from("bids_current").select(CANDIDATE_COLUMNS).eq("cancelled", false).in("requirements_status", [...statuses]);
+      const q = db.from("bids_current").select(CANDIDATE_COLUMNS).eq("is_sw", true).eq("cancelled", false).in("requirements_status", [...statuses]);
       return (logic ? q.or(retryable).or(due) : q)
         .gte("close_at", minClose)
         .lt("updated_at", settled)
@@ -226,7 +226,7 @@ async function loadQueue(db: AdminClient, now: Date, fetchLimit: number, log: (l
         .order("id", { ascending: true })
         .limit(size(logic));
     }
-    const q = db.from("bids").select(CANDIDATE_COLUMNS).in("requirements_status", [...statuses]);
+    const q = db.from("bids").select(CANDIDATE_COLUMNS).eq("is_sw", true).in("requirements_status", [...statuses]);
     return (logic ? q.or(retryable).or(due) : q)
       .gte("close_at", minClose)
       .lt("updated_at", settled)

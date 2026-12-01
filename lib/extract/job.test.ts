@@ -160,6 +160,8 @@ describe("runExtract", () => {
 
     const query = calls.find((c) => c.table === "bids_current" && c.op === "select")!;
     expect(query.filters).toContainEqual(["eq", "cancelled", false]);
+    // Only notices the collector kept as SW are worth a paid extraction.
+    expect(query.filters).toContainEqual(["eq", "is_sw", true]);
     expect(query.filters).toContainEqual(["in", "requirements_status", ["pending", "api_only", "failed"]]);
     expect(query.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>attempts.is.null,extraction_meta->>attempts.in.(0,1,2)"]);
     // … and only failed rows whose backoff is over (both .or() filters apply).
@@ -344,6 +346,7 @@ describe("runExtract", () => {
     expect(s).toMatchObject({ status: "ok", written: 1 });
     const fallback = calls.find((c) => c.table === "bids" && c.op === "select")!;
     expect(fallback.filters.some((f) => f[0] === "eq" && f[1] === "cancelled")).toBe(false);
+    expect(fallback.filters).toContainEqual(["eq", "is_sw", true]);
     // The same retry filters as on bids_current: attempts left, and past the backoff.
     expect(fallback.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>attempts.is.null,extraction_meta->>attempts.in.(0,1,2)"]);
     expect(fallback.filters).toContainEqual(["or", "requirements_status.neq.failed,extraction_meta->>next_retry_at.is.null,extraction_meta->>next_retry_at.lt.2026-11-30T03:40:00.000Z"]);

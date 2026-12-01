@@ -196,6 +196,73 @@ describe("SW filter: title terms added in the 2026-11-30 review", () => {
   });
 });
 
+describe("SW filter: 공공조달분류 (first live run, 2026-12-01)", () => {
+  const cls = (title: string, large?: string, codes: string[] = [], extra: G2bItem = {}) =>
+    classifySw({ bidNtceNm: title, ...(large ? { pubPrcrmntLrgClsfcNm: large, pubPrcrmntMidClsfcNm: "중분류" } : {}), ...extra }, codes);
+
+  it("counts every ICT 서비스 notice, even with no SW word in the title", () => {
+    const c = cls("우주물체 감시체계 2027 유지보수 용역", "ICT 서비스");
+    expect(c.isSw).toBe(true);
+    expect(c.reasons).toContain("분류 'ICT 서비스 > 중분류'");
+  });
+
+  it("drops notices filed outside ICT whose only SW signal is a generic title word", () => {
+    for (const [title, large] of [
+      ["2027년 대기환경측정소 유지보수 용역", "시설물관리 및 청소서비스"],
+      ["한국인공지능고 기숙사 증축공사 설계공모", "기술용역"],
+      ["충남대학교 2027 글로벌 AI 기업탐방(중국) 프로그램", "여행*숙박*음식*운송 및 보험서비스"],
+      ["2027년 소망계단 모노레일 유지관리 용역", "임대*위탁 및 수리서비스"],
+      ["AI 민주정부 홍보 유튜브 콘텐츠 제작", "매체제작, 디자인, 홍보/마케팅 서비스"],
+      ["2027년 출판 전문 웹진 출판N 제작 용역", "매체제작, 디자인, 홍보/마케팅 서비스"],
+    ] as const) {
+      expect(cls(title, large).isSw, title).toBe(false);
+    }
+  });
+
+  it("still keeps a notice outside ICT that requires 업종 1468 or is an 정보화사업", () => {
+    expect(cls("광양항 북측배후단지 조성공사 GIS-DB 구축 용역", "기술용역", ["1468"]).isSw).toBe(true);
+    expect(cls("홈택스 휴대폰 본인인증 서비스", "행사관리 및 기타 사업 지원서비스", [], { infoBizYn: "Y" }).isSw).toBe(true);
+  });
+
+  it("keeps an unmistakable IT title filed outside ICT, and marks generic ones for a 면허 lookup", () => {
+    expect(cls("2027년 기관 홈페이지 유지관리 용역", "매체제작, 디자인, 홍보/마케팅 서비스").isSw).toBe(true);
+    const generic = cls("2027년 CCTV 유지보수 시스템 점검", "시설물관리 및 청소서비스");
+    expect(generic).toMatchObject({ isSw: false, ambiguous: true });
+    expect(cls("2027년 청사 청소 용역", "시설물관리 및 청소서비스").ambiguous).toBe(false);
+  });
+
+  it("keeps software work filed outside ICT, but not courses, construction or equipment", () => {
+    const keep = [
+      ["[혁신지원사업]우송정보대학 통합학습지원시스템 고도화 개발용역", "교육 및 전문직종/기술서비스"],
+      ["생성형 AI 이용자 참여플랫폼 시스템 유지보수 및 운영 지원", "행사관리 및 기타 사업 지원서비스 "],
+      ["적성지구 농어촌생활용수 개발사업 GIS DB 구축 용역", "기술용역"],
+    ] as const;
+    for (const [title, large] of keep) expect(cls(title, large).isSw, title).toBe(true);
+    const drop = [
+      ["청년도약부트캠프 AI 활용 웹/앱 개발(고급) 과정 실무·교양 운영 용역", "교육 및 전문직종/기술서비스"],
+      ["가격입찰공고-인천광역시 스마트 하수도 시스템  구축 감리 용역", "기술용역"],
+      ["연풍면 도시재생뉴딜사업 플랫폼 및 라운지 건립 기본 및 실시설계 용역", "기술용역"],
+      ["2027년도 경영대학 A/V 시스템 유지보수 용역", "교육 및 전문직종/기술서비스"],
+      ["서천군 공공하수처리시설(4개소) 수질원격감시시스템(TMS)유지관리 용역", "행사관리 및 기타 사업 지원서비스 "],
+      ["2027년도 국회 다회용컵 순환시스템 위탁운영 계약", "행사관리 및 기타 사업 지원서비스 "],
+    ] as const;
+    for (const [title, large] of drop) expect(cls(title, large).isSw, title).toBe(false);
+  });
+
+  it("uses the title rules when the item has no category", () => {
+    expect(cls("2027년 통합민원시스템 유지관리 용역").isSw).toBe(true);
+  });
+});
+
+describe("normalizeBid: 직찰 notice without 입찰마감일시", () => {
+  it("uses 개찰일시 as the deadline", () => {
+    const item = { ...ITEM_NEGOTIATION, bidClseDt: "", opengDt: "2026-12-15 10:00:00" };
+    const n = normalizeBid(item, facts(item), NOW)!;
+    expect(n.row.close_at).toBe("2026-12-15T01:00:00.000Z");
+    expect(n.row.open_at).toBe("2026-12-15T01:00:00.000Z");
+  });
+});
+
 describe("attachments", () => {
   it("pairs ntceSpecDocUrl with ntceSpecFileNm and skips empty slots", () => {
     expect(attachmentsFromItem(ITEM_NEGOTIATION)).toEqual([

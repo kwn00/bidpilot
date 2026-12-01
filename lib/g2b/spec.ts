@@ -7,6 +7,15 @@
 // official 활용가이드, then correct it here. Nothing else in lib/g2b hardcodes
 // an endpoint, operation or field name.
 //
+// Confirmed by the first live run on Vercel (2026-12-01, `[collect] ok in 21s`, 43
+// requests): the v1.3 address (BidPublicInfoService02, `api v1.3`), numOfRows 999, the
+// 면허제한 / 참가가능지역 range lookups (inqryDiv=1), the attachment operation, and these
+// list fields, all present on live notices: sucsfbidLwltRate, asignBdgtAmt, ntceKindNm
+// (등록공고 / 변경공고 / 재공고 / 취소공고), chgDt, srvceDivNm, infoBizYn, bfSpecRgstNo,
+// bidNtceDtlUrl, pubPrcrmntLrgClsfcNm / pubPrcrmntMidClsfcNm. bidClseDt is empty on 직찰
+// notices (36 of 314); normalize.ts then uses opengDt. Items still marked UNVERIFIED below
+// were not exercised by that run.
+//
 // Sources
 // [S1] npm @opendata-kr/narajangteo-bid-mcp@0.6.0 (published 2026-07-14),
 //      dist/index.js: base URL, operation names, inqryDiv=2 lookups, list and
@@ -190,7 +199,13 @@ export const BID_FIELDS = {
   workType: "srvceDivNm", // [M] 용역구분명 (일반용역/기술용역) UNVERIFIED
   infoBiz: "infoBizYn", // [M][T] 정보화사업여부 UNVERIFIED
   swBiz: "swBizObjYn", // [S3] on 사전규격; assumed to exist on some notices too. UNVERIFIED
-  prespecNo: "bfSpecRgstNo", // [M] 사전규격등록번호 UNVERIFIED
+  prespecNo: "bfSpecRgstNo", // [M] 사전규격등록번호; present on live notices (first run 2026-12-01)
+  /**
+   * 공공조달분류 대분류 / 중분류, e.g. "ICT 서비스" / "운영 및 유지관리". Seen on every live
+   * notice in the first run (2026-12-01); not in the secondary sources. The SW filter uses it.
+   */
+  categoryLarge: "pubPrcrmntLrgClsfcNm",
+  categoryMid: "pubPrcrmntMidClsfcNm",
   regionLimitName: "prtcptLmtRgnNm", // [S1] 참가제한지역 (also a search param)
   /** ntceSpecDocUrl1..10 / ntceSpecFileNm1..10 [S1] */
   specDocUrlPrefix: "ntceSpecDocUrl",
