@@ -22,7 +22,7 @@ export const wrappedErrorEnvelope = (resultCode: string, resultMsg: string) =>
 export const gatewayXmlError = (code: string, authMsg: string) =>
   `<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg><returnAuthMsg>${authMsg}</returnAuthMsg><returnReasonCode>${code}</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>`;
 
-/** 협상, 지자체(수요기관 수원시), 정보화사업, two attachments. */
+/** 협상 (배점 90 : 10), 지자체(수요기관 수원시), 정보화사업, two attachments. */
 export const ITEM_NEGOTIATION: G2bItem = {
   bidNtceNo: "R26BK90000101",
   bidNtceOrd: "000",
@@ -41,6 +41,8 @@ export const ITEM_NEGOTIATION: G2bItem = {
   presmptPrce: "181818182",
   asignBdgtAmt: "200000000",
   sucsfbidLwltRate: "",
+  techAbltEvlRt: "90",
+  bidPrceEvlRt: "10",
   srvceDivNm: "일반용역",
   infoBizYn: "Y",
   ntceSpecDocUrl1: "https://www.g2b.go.kr/fs/fsc/fsca/fileUpload.do?fileSeq=FIXTURE-1",
@@ -72,6 +74,8 @@ export const ITEM_QUALIFICATION_CHANGED: G2bItem = {
   presmptPrce: 90909091,
   asignBdgtAmt: 100000000,
   sucsfbidLwltRate: "87.745",
+  techAbltEvlRt: "",
+  bidPrceEvlRt: "",
   infoBizYn: "N",
   chgDt: "2026-11-29 16:40:12",
   chgNtceRsn: "입찰마감일시 연장",

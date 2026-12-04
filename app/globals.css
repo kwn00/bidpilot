@@ -737,6 +737,11 @@ h1[tabindex="-1"]:focus,
   font-size: 1rem;
   text-wrap: pretty;
 }
+.brief__demo {
+  margin-top: -6px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
 .brief__panel {
   display: grid;
   gap: 12px;
@@ -2531,6 +2536,13 @@ select.input {
 }
 .holding__date .input {
   width: auto;
+}
+.declare-hints {
+  display: grid;
+  gap: 6px;
+}
+.declare__demo {
+  color: var(--ink-2);
 }
 .declare-list {
   display: grid;

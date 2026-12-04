@@ -225,10 +225,11 @@ describe("profileFromJson", () => {
     expect(p?.records).toEqual([{ id: "r1", title: "실적", agency: "", amount: 100_000_000, year: 2025, keywords: ["유지관리"] }]);
     expect(p?.interests).toEqual(["유지관리"]);
     expect(p?.amountMax).toBe(demo.profile.amountMax);
-    // A stored profile without declarations confirms nothing, whatever the fallback has.
+    // A stored profile without declarations confirms nothing, though the demo fallback confirms all three.
+    expect(demo.profile.declarations).toHaveLength(3);
     expect(p?.declarations).toEqual([]);
-    const confirmingFallback = { ...demo.profile, declarations: ["registration" as const, "disqualification" as const, "conglomerate" as const] };
-    expect(profileFromJson({ companyName: "㈜테스트" }, confirmingFallback)?.declarations).toEqual([]);
+    expect(profileFromJson({ companyName: "㈜테스트" }, demo.profile)?.declarations).toEqual([]);
+    expect(profileFromJson({ companyName: "㈜테스트", declarations: [] }, demo.profile)?.declarations).toEqual([]);
     expect(profileFromJson({ declarations: ["conglomerate", "x", "registration"] }, demo.profile)?.declarations).toEqual([
       "registration",
       "conglomerate",

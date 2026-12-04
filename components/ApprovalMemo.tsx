@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { CheckCheck, Copy, Download, Sparkles, Square, Stamp } from "lucide-react";
 import type { MatchResult, Profile } from "@/lib/domain/types";
 import { VERDICT_LABEL } from "@/lib/domain/match";
@@ -9,6 +8,7 @@ import { formatWon, fullDate, fullDateTime, kstParts } from "@/lib/domain/format
 import { fileStem, memoDocNo, memoMarkdown, memoOpinion } from "./drafts";
 import { copyText, downloadText, useAiStream } from "./ai";
 import { useAppInfo, useToast } from "./app-context";
+import { LoginLink } from "./account";
 import { Modal } from "./controls";
 import { StatusIcon } from "./primitives";
 import { methodLabel } from "./labels";
@@ -223,9 +223,7 @@ function MemoBody({
             {ai.needsLogin && (
               <>
                 {" "}
-                <Link href="/login" className="link">
-                  로그인
-                </Link>
+                <LoginLink className="link">로그인</LoginLink>
               </>
             )}
           </p>

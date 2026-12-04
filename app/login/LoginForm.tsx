@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useRef, useState, type RefObject } from "react";
 import { AlertCircle, KeyRound, Loader2, Mail, MailCheck } from "lucide-react";
 import { requestMagicLink, verifyLoginCode, type CodeState, type LoginState } from "./actions";
+import { loginHref } from "@/lib/supabase/redirect";
 import styles from "./login.module.css";
 
 // Email sign-in in two steps: send the mail, then type the 6-digit code from it.
@@ -140,7 +141,7 @@ export function LoginForm({ next, initialError, inviteOnly = false }: { next: st
         </ul>
         {/* Without JavaScript the click handler does not run, so it is also a plain link back to the form. */}
         <a
-          href={`/login${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}`}
+          href={loginHref(next)}
           className={`link-btn ${styles.again}`}
           onClick={(e) => {
             e.preventDefault();

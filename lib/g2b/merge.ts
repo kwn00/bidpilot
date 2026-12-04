@@ -27,9 +27,11 @@
 //   collector pass that found nothing new never voids a paid extraction.
 // - is_sw stays true for a stored SW notice while this run could not read its
 //   면허제한 (the 1468 signal may be the only one).
-// - Columns only other jobs fill (base_price, ratios, question_at, competition)
-//   are never cleared by the collector, and stored attachments are kept when
-//   this run found none.
+// - Columns only other jobs fill (base_price, question_at, competition) are
+//   never cleared by the collector, and stored attachments are kept when this
+//   run found none.
+// - The 배점 (tech_ratio / price_ratio) come from the list: this run's pair wins
+//   when the notice has one, else the stored pair is kept.
 
 import type { Requirement, RequirementRule, RequirementsStatus } from "../domain/types";
 import type { BidRow, Json } from "../db/types";
@@ -159,10 +161,13 @@ export function mergeBid(existing: ExistingBid | null, incoming: NormalizedBid):
   const newFiles = hasNewAttachments(existing.attachments, incoming.row.attachments);
   const touched = changed || newFiles;
 
+  // normalize.ts sets both ratios or neither; take them as a pair so a split never mixes.
+  const ratioFrom = incoming.row.tech_ratio !== null && incoming.row.price_ratio !== null ? incoming.row : existing;
+
   const kept = {
     base_price: existing.base_price ?? incoming.row.base_price,
-    tech_ratio: existing.tech_ratio ?? incoming.row.tech_ratio,
-    price_ratio: existing.price_ratio ?? incoming.row.price_ratio,
+    tech_ratio: ratioFrom.tech_ratio,
+    price_ratio: ratioFrom.price_ratio,
     question_at: existing.question_at ?? incoming.row.question_at,
     competition: existing.competition ?? incoming.row.competition,
     // A run that found no attachment URLs (e.g. the lookup was capped) never clears stored ones.

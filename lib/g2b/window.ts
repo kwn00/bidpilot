@@ -6,7 +6,7 @@
 // Every window built here passes `assertWindow`, so a bug here fails loudly
 // in our code instead of burning a request.
 
-import { kstDayNumber, kstDayStart, kstParts } from "../domain/format";
+import { KR_WEEKDAY_HOLIDAYS, kstDayNumber, kstDayStart, kstParts } from "../domain/format";
 import { INQRY_DIV, MAX_SPAN_DAYS } from "./spec";
 
 export type Track = "registered" | "changed";
@@ -93,20 +93,6 @@ export function windowParams(w: Pick<QueryWindow, "inqryDiv" | "bgn" | "end">): 
 }
 
 // ---- business hours -----------------------------------------------------------------
-
-/**
- * Korean public holidays that fall on a weekday (KST, YYYY-MM-DD), including
- * substitute holidays and election days. Best effort, used only to decide
- * whether "no notices registered" is suspicious; extend it each year.
- */
-export const KR_WEEKDAY_HOLIDAYS: ReadonlySet<string> = new Set([
-  // 2026
-  "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-03-02", "2026-05-05", "2026-05-25",
-  "2026-06-03", "2026-08-17", "2026-09-24", "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25",
-  // 2027
-  "2027-01-01", "2027-02-05", "2027-02-08", "2027-03-01", "2027-05-05", "2027-05-13", "2027-08-16",
-  "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11", "2027-12-27",
-]);
 
 /** 나라장터 notices are registered mostly 09:00–18:00 KST on business days. */
 const BUSINESS_START_HOUR = 9;

@@ -136,34 +136,55 @@ export function dayOfMonth(d: DateInput): number {
   return kstParts(d).day;
 }
 
-// ---- business days (weekends only; public holidays are not modelled) --------
+// ---- business days ------------------------------------------------------------
 
-function isWeekendDay(day: number): boolean {
+/**
+ * Korean public holidays that fall on a weekday (KST, YYYY-MM-DD), including
+ * substitute holidays and election days. Best effort; extend it each year.
+ * Used by the collector's "no notices registered" warning (lib/g2b/window.ts)
+ * and by the today page's business-day windows. Years not listed count
+ * weekends only.
+ */
+export const KR_WEEKDAY_HOLIDAYS: ReadonlySet<string> = new Set([
+  // 2026
+  "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18", "2026-03-02", "2026-05-05", "2026-05-25",
+  "2026-06-03", "2026-08-17", "2026-09-24", "2026-09-25", "2026-10-05", "2026-10-09", "2026-12-25",
+  // 2027
+  "2027-01-01", "2027-02-05", "2027-02-08", "2027-03-01", "2027-05-05", "2027-05-13", "2027-08-16",
+  "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-04", "2027-10-11", "2027-12-27",
+]);
+
+const NO_HOLIDAYS: ReadonlySet<string> = new Set();
+
+function isOffDay(day: number, holidays: ReadonlySet<string>): boolean {
   // 1970-01-01 (day 0) was a Thursday.
   const weekday = (((day + 4) % 7) + 7) % 7;
-  return weekday === 0 || weekday === 6;
+  if (weekday === 0 || weekday === 6) return true;
+  return holidays.size > 0 && holidays.has(isoLocal(kstDayStart(day)));
 }
 
 /**
- * The KST day `offset` business days from today. 0 = today, or the coming
- * Monday when today is a weekend; negative offsets count back.
- * Returns a KST day number (see `kstDayStart`).
+ * The KST day `offset` business days from today. 0 = today, or the next
+ * business day when today is not one; negative offsets count back, so -1 is
+ * the last business day before today. Weekends are skipped, and so are the
+ * days in `holidays` (none by default; pass KR_WEEKDAY_HOLIDAYS to skip
+ * public holidays). Returns a KST day number (see `kstDayStart`).
  */
-export function businessDayNumber(offset: number, now: Date = new Date()): number {
+export function businessDayNumber(offset: number, now: Date = new Date(), holidays: ReadonlySet<string> = NO_HOLIDAYS): number {
   let day = kstDayNumber(now);
-  while (offset >= 0 && isWeekendDay(day)) day++;
+  while (offset >= 0 && isOffDay(day, holidays)) day++;
   let left = Math.abs(offset);
   const step = offset >= 0 ? 1 : -1;
   while (left > 0) {
     day += step;
-    if (!isWeekendDay(day)) left--;
+    if (!isOffDay(day, holidays)) left--;
   }
   return day;
 }
 
-/** The next `count` business days starting today (00:00 KST each), e.g. for a "this week" strip. */
-export function nextBusinessDays(count: number, now: Date = new Date()): Date[] {
-  return Array.from({ length: count }, (_, i) => kstDayStart(businessDayNumber(i, now)));
+/** The next `count` business days starting today (00:00 KST each), e.g. for a deadline strip. */
+export function nextBusinessDays(count: number, now: Date = new Date(), holidays: ReadonlySet<string> = NO_HOLIDAYS): Date[] {
+  return Array.from({ length: count }, (_, i) => kstDayStart(businessDayNumber(i, now, holidays)));
 }
 
 // ---- stats --------------------------------------------------------------------

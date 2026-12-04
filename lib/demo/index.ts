@@ -155,9 +155,14 @@ function seeds(now: Date): { profile: Profile; bids: BidSeed[]; prespecs: Prespe
     excludes: ["하드웨어"],
     amountMin: 30_000_000,
     amountMax: 800_000_000,
-    // Confirms nothing: this profile is the starting point of every new
-    // account's form, and these are facts only the company itself can confirm.
-    declarations: [],
+    // The demo company is judged as if it confirmed every 공통 조항: almost
+    // every live notice carries them, so without these a visitor would see no
+    // 참여가능 notice at all. These are facts only a company can confirm for
+    // itself, so they never carry over to a real profile: the company form
+    // starts them unticked while it edits this profile (CompanyForm.tsx), and
+    // stored profiles never take them from here (normalizeProfile in
+    // components/workspace.tsx, profileFromJson in lib/db/mappers.ts).
+    declarations: ["registration", "disqualification", "conglomerate"],
   };
 
   const bids: BidSeed[] = [

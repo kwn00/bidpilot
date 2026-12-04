@@ -16,6 +16,7 @@ import {
   noticeKey,
   normalizeBid,
   parseKst,
+  scoreRatios,
   type NoticeFacts,
 } from "./normalize";
 import {
@@ -63,12 +64,64 @@ describe("parseKst", () => {
 });
 
 describe("contract method", () => {
-  it("maps 협상 / 적격 / everything else", () => {
+  it("maps 협상 / 적격심사 / everything else", () => {
     expect(contractMethod("제한경쟁", "협상에의한계약")).toBe("negotiation");
     expect(contractMethod("협상에 의한 계약", undefined)).toBe("negotiation");
     expect(contractMethod("일반경쟁", "적격심사(용역)")).toBe("qualification");
     expect(contractMethod("제한경쟁", "2단계 경쟁")).toBe("other");
     expect(contractMethod(undefined, undefined)).toBe("other");
+  });
+
+  it("takes only 적격심사 as qualification, not other award texts that say 적격 (live texts, 2026-12-04)", () => {
+    expect(contractMethod("일반경쟁", "적격심사제-관리규정외 수기심사(총점입력)")).toBe("qualification");
+    expect(contractMethod("제한경쟁", "적격심사제-소프트웨어용역(중소기업자간 경쟁제품 대상) 적격심사 추정가격 5억원 미만")).toBe("qualification");
+    // 제안적격자 중 최저가: no 낙찰하한율, not modelled by the 적격심사 calculator.
+    expect(contractMethod("제한경쟁", "규격가격동시입찰-제안적격자 중 예가 내 최저가 투찰자")).toBe("other");
+    expect(contractMethod("적격", undefined)).toBe("other");
+    // 협상 still decides first.
+    expect(contractMethod("협상에 의한 계약", "적격심사제-관리규정외 수기심사(총점입력)")).toBe("negotiation");
+  });
+});
+
+describe("score ratios (기술·가격 배점)", () => {
+  const withRatios = (tech: unknown, price: unknown) => normalize({ ...ITEM_NEGOTIATION, techAbltEvlRt: tech, bidPrceEvlRt: price } as G2bItem).row;
+
+  it("stores the notice's 배점 when both are whole percents summing to 100", () => {
+    expect(scoreRatios(ITEM_NEGOTIATION)).toEqual({ tech: 90, price: 10 });
+    expect(withRatios("80", "20")).toMatchObject({ tech_ratio: 80, price_ratio: 20 });
+    expect(withRatios(" 70 ", "30")).toMatchObject({ tech_ratio: 70, price_ratio: 30 });
+    expect(withRatios(60, 40)).toMatchObject({ tech_ratio: 60, price_ratio: 40 });
+    expect(withRatios("90.0", "10")).toMatchObject({ tech_ratio: 90, price_ratio: 10 });
+    expect(withRatios("100", "0")).toMatchObject({ tech_ratio: 100, price_ratio: 0 });
+  });
+
+  it("leaves both null when the notice has none (empty strings, missing fields)", () => {
+    expect(scoreRatios(ITEM_QUALIFICATION_CHANGED)).toBeNull();
+    expect(normalize(ITEM_QUALIFICATION_CHANGED).row).toMatchObject({ tech_ratio: null, price_ratio: null });
+    expect(withRatios("", "")).toMatchObject({ tech_ratio: null, price_ratio: null });
+    expect(withRatios(undefined, undefined)).toMatchObject({ tech_ratio: null, price_ratio: null });
+  });
+
+  it("leaves both null when either value is malformed or they do not sum to 100", () => {
+    for (const [tech, price] of [
+      ["90", ""],
+      ["", "10"],
+      ["85.5", "14.5"],
+      ["90", "20"],
+      ["110", "-10"],
+      ["9e1", "10"],
+      ["0x5A", "10"],
+      ["90%", "10%"],
+      ["구십", "십"],
+      [null, "10"],
+    ]) {
+      expect(withRatios(tech, price), `${tech} / ${price}`).toMatchObject({ tech_ratio: null, price_ratio: null });
+    }
+  });
+
+  it("round-trips the 배점 through the DB mapper", () => {
+    expect(bidFromRow(asRow(normalize(ITEM_NEGOTIATION).row)).ratio).toEqual({ tech: 90, price: 10 });
+    expect(bidFromRow(asRow(normalize(ITEM_QUALIFICATION_CHANGED).row)).ratio).toBeUndefined();
   });
 });
 
@@ -322,6 +375,8 @@ describe("normalizeBid", () => {
       est_price: 181818182,
       budget: 200000000,
       lower_rate: null,
+      tech_ratio: 90,
+      price_ratio: 10,
       local_gov: true,
       posted_at: "2026-11-29T01:12:00.000Z",
       close_at: "2026-12-09T01:00:00.000Z",

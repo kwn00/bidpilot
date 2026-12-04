@@ -101,7 +101,7 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
       ``,
       `### 투찰 메모`,
       base
-        ? `- 기초금액 ${formatWon(base.value)}${base.assumed ? `(미공개, 추정가격 × 1.1로 가정)` : ""}, 낙찰하한율 ${rate.toFixed(3)}%${bid.lowerRate === undefined ? "(공고 확인 전 기본값)" : ""}`
+        ? `- 기초금액 ${formatWon(base.value)}${base.assumed ? `(미수집, 추정가격 × 1.1로 가정)` : ""}, 낙찰하한율 ${rate.toFixed(3)}%${bid.lowerRate === undefined ? "(공고에 없어 가정)" : ""}`
         : `- 기초금액 ${TODO}: 공고 후 나라장터에서 공개 여부 확인`,
       band ? `- 낙찰하한가 범위 ${formatWon(band.floorMin)} ~ ${formatWon(band.floorMax)}` : `- 낙찰하한가 범위: 기초금액 공개 후 계산`,
       schedule,
@@ -153,7 +153,7 @@ export function memoOpinion(m: MatchResult, profile: Profile): string {
   if (avg !== null) parts.push(`유사 공고 평균 참가업체는 ${avg.toFixed(1)}개사입니다.`);
   if (bid.method === "negotiation" && bid.competition.techScores?.length) {
     const g = median(bid.competition.techScores.map((s) => s.winner - s.runnerUp));
-    parts.push(`과거 1·2위 기술점수 차이 중앙값이 ${g.toFixed(2)}점이라 가격점수(배점 ${bid.ratio?.price ?? 10}점)도 당락에 영향을 줄 수 있습니다.`);
+    parts.push(`과거 1·2위 기술점수 차이 중앙값이 ${g.toFixed(2)}점이라 가격점수(${bid.ratio ? `배점 ${bid.ratio.price}점` : "배점 10점 가정"})도 당락에 영향을 줄 수 있습니다.`);
   }
   parts.push(
     verdict === "go"

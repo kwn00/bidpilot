@@ -95,6 +95,16 @@ function TagInput({
 
 const SIZES: CompanySize[] = ["micro", "small", "medium", "large"];
 
+/**
+ * The profile the form starts from. The demo company is judged as if it
+ * confirmed every 공통 참가자격 (lib/demo), but only a company can confirm
+ * them for itself: while the form edits the demo profile (nothing saved yet)
+ * the boxes start unticked, so a save keeps only what the user ticked.
+ */
+export function formStart(profile: Profile, customized: boolean): Profile {
+  return customized ? profile : { ...profile, declarations: [] };
+}
+
 const STORE_NOTE: { [K in StoreMode]: { icon: ReactNode; text: string } } = {
   loading: { icon: <Loader2 aria-hidden="true" size={15} className="spin" />, text: "저장 위치를 확인하는 중" },
   account: { icon: <Cloud aria-hidden="true" size={15} />, text: "로그인한 계정에 저장돼요" },
@@ -120,10 +130,12 @@ export function CompanyForm({
   const notify = useToast();
   const { mode } = useAppInfo();
   const ws = useWorkspace();
-  const [draft, setDraft] = useState<Profile>(ws.profile);
+  // What the form starts from and 되돌리기 returns to.
+  const base = useMemo(() => formStart(ws.profile, ws.customized), [ws.profile, ws.customized]);
+  const [draft, setDraft] = useState<Profile>(base);
   const [lookup, setLookup] = useState<"idle" | "busy" | "done">("idle");
   const [saving, setSaving] = useState(false);
-  const baseRef = useRef(ws.profile);
+  const baseRef = useRef(base);
   const licenseAddRef = useRef<HTMLSelectElement>(null);
   const dpAddRef = useRef<HTMLSelectElement>(null);
   const recordAddRef = useRef<HTMLButtonElement>(null);
@@ -136,9 +148,9 @@ export function CompanyForm({
     // Compare against the profile the draft started from. Read it now: the
     // updater below runs later, after baseRef already points at the new one.
     const previous = JSON.stringify(baseRef.current);
-    baseRef.current = ws.profile;
-    setDraft((d) => (JSON.stringify(d) === previous ? ws.profile : d));
-  }, [ws.profile]);
+    baseRef.current = base;
+    setDraft((d) => (JSON.stringify(d) === previous ? base : d));
+  }, [base]);
   useEffect(() => () => window.clearTimeout(lookupTimer.current), []);
 
   // Judge with the server's clock, not this machine's: expiry and record-year
@@ -146,7 +158,8 @@ export function CompanyForm({
   const nowMs = Date.parse(now);
   const at = useMemo(() => new Date(nowMs), [nowMs]);
   const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(ws.profile);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(base);
+  // 저장 전: what the feed shows now (the demo company with every declaration confirmed).
   const before = useMemo(() => verdictCounts(matchAll(open, ws.profile, at)), [open, ws.profile, at]);
   const after = useMemo(() => verdictCounts(matchAll(open, draft, at)), [open, draft, at]);
   const judged = after.go + after.check + after.no;
@@ -178,14 +191,15 @@ export function CompanyForm({
   };
 
   const onDemo = () => {
+    const demo = formStart(ws.demoProfile, false);
     if (ws.signedIn) {
       // Never overwrite an account's profile without an explicit 저장.
-      setDraft(ws.demoProfile);
+      setDraft(demo);
       notify("데모 회사 값으로 채웠어요. 저장해야 반영돼요.");
       return;
     }
     ws.resetToDemo();
-    setDraft(ws.demoProfile);
+    setDraft(demo);
     notify("데모 회사 프로필로 되돌렸어요.");
   };
 
@@ -429,12 +443,19 @@ export function CompanyForm({
             </div>
           </fieldset>
 
-          <fieldset className="fieldset" aria-describedby="declare-hint">
+          <fieldset className="fieldset" aria-describedby={ws.customized ? "declare-hint" : "declare-hint declare-demo"}>
             <legend className="fieldset__legend">공통 참가자격 확인</legend>
-            <p id="declare-hint" className="field__hint">
-              거의 모든 공고에 들어가는 조항입니다. 우리 회사에 해당하는 것을 한 번 체크하면 모든 공고의 판정에 적용되고, 체크하지 않은 조항은
-              공고마다 확인필요로 남습니다. 발주기관과의 관계에 따라 달라지는 수의계약 제한은 체크와 상관없이 공고마다 확인합니다.
-            </p>
+            <div className="declare-hints">
+              <p id="declare-hint" className="field__hint">
+                거의 모든 공고에 들어가는 조항입니다. 우리 회사에 해당하는 것을 한 번 체크하면 모든 공고의 판정에 적용되고, 체크하지 않은 조항은
+                공고마다 확인필요로 남습니다. 발주기관과의 관계에 따라 달라지는 수의계약 제한은 체크와 상관없이 공고마다 확인합니다.
+              </p>
+              {!ws.customized && (
+                <p id="declare-demo" className="field__hint declare__demo">
+                  데모 회사는 세 항목을 모두 확인한 것으로 보고 판정합니다. 여기서는 비워 두었으니 우리 회사에 해당하는 항목만 체크하세요.
+                </p>
+              )}
+            </div>
             <ul className="declare-list">
               {DECLARATIONS.map((d) => (
                 <li key={d}>
@@ -608,7 +629,7 @@ export function CompanyForm({
               {store.text}
             </p>
             <div className="savebar__actions">
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDraft(ws.profile)} disabled={!dirty}>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDraft(base)} disabled={!dirty}>
                 <RotateCcw aria-hidden="true" size={15} /> 되돌리기
               </button>
               <button type="button" className="btn btn--ghost btn--sm" onClick={onDemo}>

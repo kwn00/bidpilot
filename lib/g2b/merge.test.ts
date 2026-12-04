@@ -84,7 +84,7 @@ describe("mergeBid (the upsert-preserve rule)", () => {
     // Fresh API fields still update, but updated_at stays (nothing changed for the extraction job).
     expect(m.row.close_at).toBe(n.row.close_at);
     expect(m.row.updated_at).toBe(STORED_AT);
-    // Columns other jobs fill are never cleared.
+    // Never cleared: question_at (other jobs fill it) and the 배점.
     expect(m.row.tech_ratio).toBe(90);
     expect(m.row.question_at).toBe("2026-12-02T09:00:00.000Z");
   });
@@ -229,6 +229,30 @@ describe("mergeBid (the upsert-preserve rule)", () => {
     const read = incoming(ITEM_NEGOTIATION);
     const m = mergeBid(existingFrom(read, stored), read);
     expect(m.row.raw).toMatchObject({ licenseLimit: [LICENSE_ROWS[0]], region: [REGION_ROWS[0]] });
+  });
+
+  it("takes the 배점 from this run's list item, and keeps the stored pair when the item has none", () => {
+    // The notice's 배점 changed (80 : 20 in the list, 90 : 10 stored): the list wins, on both paths.
+    const changed = incoming({ ...ITEM_NEGOTIATION, techAbltEvlRt: "80", bidPrceEvlRt: "20" });
+    for (const status of ["extracted", "api_only"] as const) {
+      const m = mergeBid(existingFrom(changed, { requirements_status: status, requirements: toJson(changed.requirements) }), changed);
+      expect(m.decision).toBe(status === "extracted" ? "preserve" : "refresh");
+      expect(m.row).toMatchObject({ tech_ratio: 80, price_ratio: 20 });
+      // A 배점 change alone does not void the extraction job's read.
+      expect(m.row.updated_at).toBe(STORED_AT);
+    }
+    // Stored before the collector read the 배점: filled now.
+    const fresh = incoming(ITEM_NEGOTIATION);
+    expect(mergeBid(existingFrom(fresh, { tech_ratio: null, price_ratio: null }), fresh).row).toMatchObject({ tech_ratio: 90, price_ratio: 10 });
+    // No 배점 in this run's item ("" or malformed): the stored pair stays.
+    for (const item of [{ ...ITEM_NEGOTIATION, techAbltEvlRt: "", bidPrceEvlRt: "" }, { ...ITEM_NEGOTIATION, techAbltEvlRt: "90", bidPrceEvlRt: "" }]) {
+      const none = incoming(item);
+      expect(none.row.tech_ratio).toBeNull();
+      expect(mergeBid(existingFrom(none, { tech_ratio: 70, price_ratio: 30 }), none).row).toMatchObject({ tech_ratio: 70, price_ratio: 30 });
+      expect(mergeBid(existingFrom(none, { tech_ratio: null, price_ratio: null }), none).row).toMatchObject({ tech_ratio: null, price_ratio: null });
+    }
+    // A new notice is inserted with its 배점.
+    expect(mergeBid(null, fresh).row).toMatchObject({ tech_ratio: 90, price_ratio: 10 });
   });
 
   it("does not clear stored attachments when this run found none", () => {
