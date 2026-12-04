@@ -12,6 +12,7 @@ describe("safeNextPath", () => {
   it("normalizes dot segments without leaving the site", () => {
     expect(safeNextPath("/a/../company")).toBe("/company");
     expect(safeNextPath("/../../etc")).toBe("/etc");
+    expect(safeNextPath("/a//b")).toBe("/a//b");
   });
 
   it("falls back for missing or empty values", () => {
@@ -36,6 +37,9 @@ describe("safeNextPath", () => {
       "/\tevil",
       "/\nevil",
       "/" + "a".repeat(600),
+      "/.//evil.example",
+      "/./..//evil.example/path?x=1",
+      "/a/..//evil.example",
     ]) {
       expect(safeNextPath(bad), bad).toBe("/");
     }

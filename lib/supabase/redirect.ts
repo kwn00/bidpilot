@@ -25,6 +25,9 @@ export function safeNextPath(raw: string | null | undefined, fallback = "/"): st
     return fallback;
   }
   if (url.origin !== BASE) return fallback;
+  // Dot segments can collapse into a leading "//" ("/.//evil.example",
+  // "/a/..//evil.example"): the result would be read as another origin.
+  if (url.pathname.startsWith("//")) return fallback;
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/login" || path === "/auth" || path.startsWith("/auth/")) return fallback;
   return `${url.pathname}${url.search}${url.hash}`;
