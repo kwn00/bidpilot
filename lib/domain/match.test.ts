@@ -8,6 +8,7 @@ import {
   matchAll,
   matchBid,
   matchEvery,
+  provinceOf,
   regionOf,
   sortMatches,
 } from "./match";
@@ -170,6 +171,109 @@ describe("region", () => {
   it("a mix of 시·도 and 시·군 stays 확인필요 when the 시·도 does not match", () => {
     const m = matchBid(regionBid(["부산", "춘천시"]), { ...profile, region: "강원" }, NOW);
     expect(check(m, "region").status).toBe("unknown");
+  });
+
+  it("finds the 시·도 a finer value lies in from its first word", () => {
+    expect(provinceOf("서울")).toBe("서울");
+    expect(provinceOf("서울특별시")).toBe("서울");
+    expect(provinceOf("충청북도 청주시")).toBe("충북");
+    expect(provinceOf("  경기도   수원시 ")).toBe("경기");
+    expect(provinceOf("경기도 광주시")).toBe("경기");
+    expect(provinceOf("전북특별자치도 전주시 완산구")).toBe("전북");
+    expect(provinceOf("전남광주통합특별시 북구")).toBe("전남광주");
+    // The former halves of 전남광주, alone or as the first word.
+    expect(provinceOf("광주광역시")).toBe("전남광주");
+    expect(provinceOf("전라남도")).toBe("전남광주");
+    expect(provinceOf("광주")).toBe("전남광주");
+    expect(provinceOf("광주광역시 북구")).toBe("전남광주");
+    expect(provinceOf("전라남도 순천시")).toBe("전남광주");
+    // A bare 시·군 name or an unknown word names no 시·도.
+    expect(provinceOf("수원시")).toBeNull();
+    expect(provinceOf("광주시")).toBeNull(); // 경기도 광주시
+    expect(provinceOf("광주시 오포읍")).toBeNull();
+    expect(provinceOf("청주시 상당구")).toBeNull();
+    expect(provinceOf("")).toBeNull();
+  });
+
+  it("a 시·군 in another 시·도 → 참여불가", () => {
+    const m = matchBid(regionBid(["충청북도 청주시"]), profile, NOW);
+    expect(m.verdict).toBe("no");
+    const c = check(m, "region");
+    expect(c.status).toBe("fail");
+    expect(c.note).toBe("본사 소재지(서울)가 참가 가능 지역(충청북도 청주시)에 없음");
+  });
+
+  it("a 시·군 in the company's own 시·도 → 확인필요, naming those 시·군", () => {
+    const m = matchBid(regionBid(["충청북도 청주시", "경상남도 진주시"]), { ...profile, region: "충북" }, NOW);
+    expect(m.verdict).toBe("check");
+    expect(check(m, "region").note).toBe(
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 본점 소재 시·군·구를 확인",
+    );
+  });
+
+  it("mixed 시·도 and 시·군 lists", () => {
+    const mixed = regionBid(["부산광역시", "충청북도 청주시", "충청북도 충주시"]);
+    // The 시·도 itself is allowed.
+    expect(check(matchBid(mixed, { ...profile, region: "부산" }, NOW), "region").status).toBe("pass");
+    // Only some 시·군 of the company's 시·도.
+    expect(check(matchBid(mixed, { ...profile, region: "충북" }, NOW), "region").note).toBe(
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시, 충청북도 충주시). 본점 소재 시·군·구를 확인",
+    );
+    // Neither.
+    expect(check(matchBid(mixed, profile, NOW), "region").note).toBe(
+      "본사 소재지(서울)가 참가 가능 지역(부산, 충청북도 청주시, 충청북도 충주시)에 없음",
+    );
+    // A 시·군 in the company's 시·도 wins over a 시·군 whose 시·도 is unknown.
+    const withBare = regionBid(["춘천시", "충청북도 청주시"]);
+    expect(check(matchBid(withBare, { ...profile, region: "충북" }, NOW), "region").note).toBe(
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 본점 소재 시·군·구를 확인",
+    );
+    // Otherwise the unknown 시·도 keeps it 확인필요 with the 시·군 wording.
+    expect(check(matchBid(withBare, profile, NOW), "region").note).toBe(
+      "시·군 단위 지역 제한(춘천시, 충청북도 청주시). 본점 소재 시·군을 확인",
+    );
+  });
+
+  it("전남광주통합특별시 시·군·구 → 확인필요 for a 전남광주 company, 참여불가 for others", () => {
+    const sub = regionBid(["전남광주통합특별시 북구", "전남광주통합특별시 광산구"]);
+    const local = check(matchBid(sub, { ...profile, region: "전남광주" }, NOW), "region");
+    expect(local.status).toBe("unknown");
+    expect(local.note).toBe(
+      "본사 시·도(전남광주)의 일부 지역만 참가 가능(전남광주통합특별시 북구, 전남광주통합특별시 광산구). 본점 소재 시·군·구를 확인",
+    );
+    expect(check(matchBid(sub, profile, NOW), "region").status).toBe("fail");
+    // Sub-regions written with the former names lie in 전남광주 too.
+    const former = regionBid(["광주광역시 북구", "전라남도 순천시"]);
+    expect(check(matchBid(former, { ...profile, region: "전남광주" }, NOW), "region").status).toBe("unknown");
+    expect(check(matchBid(former, profile, NOW), "region").status).toBe("fail");
+  });
+
+  it("a 광주광역시 or 전라남도 restriction alone is never called 시·군 단위", () => {
+    for (const half of ["광주광역시", "전라남도"]) {
+      const local = check(matchBid(regionBid([half]), { ...profile, region: "전남광주" }, NOW), "region");
+      expect(local.status).toBe("unknown");
+      expect(local.note).toBe(`본사 시·도(전남광주)의 일부 지역만 참가 가능(${half}). 본점 소재 시·군·구를 확인`);
+      const other = check(matchBid(regionBid([half]), profile, NOW), "region");
+      expect(other.status).toBe("fail");
+      expect(other.note).toBe(`본사 소재지(서울)가 참가 가능 지역(${half})에 없음`);
+    }
+    // The merged 시·도 itself, or both halves joined by the collector, admit the company.
+    const jg = { ...profile, region: "전남광주" };
+    expect(check(matchBid(regionBid(["전남광주통합특별시"]), jg, NOW), "region").status).toBe("pass");
+    expect(check(matchBid(regionBid(["전남광주"]), jg, NOW), "region").status).toBe("pass");
+    // Both halves listed apart (as an extracted document may) cover the whole 시·도.
+    const both = regionBid(["광주광역시", "전라남도"]);
+    expect(check(matchBid(both, jg, NOW), "region").note).toBe("본사 소재지(전남광주)가 참가 가능 지역에 포함");
+    expect(check(matchBid(regionBid(["광주", "전남"]), jg, NOW), "region").status).toBe("pass");
+    expect(check(matchBid(both, profile, NOW), "region").status).toBe("fail");
+  });
+
+  it("a 시·군 restriction asks for the 본사 소재지 when the profile has none, and 전국 still passes", () => {
+    expect(check(matchBid(regionBid(["충청북도 청주시"]), { ...profile, region: "" }, NOW), "region").note).toBe(
+      "본사 소재지가 입력되지 않음",
+    );
+    expect(check(matchBid(regionBid(["충청북도 청주시", "전국"]), profile, NOW), "region").status).toBe("pass");
+    expect(check(matchBid(regionBid("nationwide"), { ...profile, region: "충북" }, NOW), "region").status).toBe("pass");
   });
 
   it("fails when only other 시·도 are allowed, and asks when the profile has none", () => {

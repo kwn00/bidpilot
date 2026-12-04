@@ -407,9 +407,11 @@ export function licenseRequirements(rows: readonly G2bItem[] | undefined): Licen
 
 /**
  * 시·도 names → REGIONS short names; anything finer (경기도 수원시) stays as
- * written, so the engine answers 확인필요 for it. 광주광역시 and 전라남도 are
- * the two halves of 전남광주통합특별시 (2026-07-01): both together become
- * "전남광주"; one alone stays as written (narrower than 전남광주, so 확인필요).
+ * written, and the engine judges it by the 시·도 it starts with (확인필요
+ * for a company in that 시·도, 참여불가 elsewhere). 광주광역시 and 전라남도
+ * are the two halves of 전남광주통합특별시 (2026-07-01): both together become
+ * "전남광주"; one alone stays as written (narrower than 전남광주, so
+ * 확인필요 for a 전남광주 company).
  */
 export function mapRegionNames(names: readonly string[]): string[] | "nationwide" {
   const cleaned = names.map((n) => n.replace(/\s+/g, " ").trim()).filter(Boolean);
