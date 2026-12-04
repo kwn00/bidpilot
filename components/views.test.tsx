@@ -259,7 +259,7 @@ describe("WatchlistView", () => {
     const html = renderToString(wrap(<WatchlistView initial={[]} listFailed={false} now={now} />));
     expect(html).toContain("관심 공고를 불러오는 중이에요");
     expect(html).not.toContain("아직 담아 둔 공고가 없어요");
-    expect(html).toContain("로그인하면 프로필과 관심 공고가 저장돼요");
+    expect(html).toContain("로그인하면 프로필과 관심 공고를 계정에 저장할 수 있어요");
   });
 
   it("shows the empty state for a signed-in viewer with nothing saved", () => {

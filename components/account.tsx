@@ -24,7 +24,11 @@ export function LoginLink({ className, children }: { className?: string; childre
   );
 }
 
-/** "로그인하면 프로필과 관심 공고가 저장돼요" for visitors, when sign-in is available at all. */
+/**
+ * "로그인하면 프로필과 관심 공고를 계정에 저장할 수 있어요" for visitors, when
+ * sign-in is available at all. It speaks of saving from now on: what the
+ * visitor saved in this browser is not moved to the account on sign-in.
+ */
 export function SignInHint({ className = "" }: { className?: string }) {
   const { authAvailable } = useAppInfo();
   const { signedIn } = useWorkspace();
@@ -32,7 +36,7 @@ export function SignInHint({ className = "" }: { className?: string }) {
   return (
     <p className={`signin-hint ${className}`.trim()}>
       <LogIn aria-hidden="true" size={14} />
-      <LoginLink className="link">로그인하면 프로필과 관심 공고가 저장돼요</LoginLink>
+      <LoginLink className="link">로그인하면 프로필과 관심 공고를 계정에 저장할 수 있어요</LoginLink>
     </p>
   );
 }

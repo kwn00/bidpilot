@@ -67,8 +67,17 @@ describe("SignInHint", () => {
   it("links visitors to /login with the current page as ?next=", () => {
     at("/company");
     const html = renderToString(wrap(<SignInHint />));
-    expect(html).toContain("로그인하면 프로필과 관심 공고가 저장돼요");
+    expect(html).toContain("로그인하면 프로필과 관심 공고를 계정에 저장할 수 있어요");
     expect(html).toContain('href="/login?next=%2Fcompany"');
+  });
+
+  it("offers saving from now on, not a move of what this browser already saved", () => {
+    // Signing in does not move browser data (app/login/page.tsx), so the hint
+    // must not read as "sign in and what you saved here gets saved".
+    at("/watchlist");
+    const html = renderToString(wrap(<SignInHint />));
+    expect(html).not.toContain("관심 공고가 저장돼요");
+    expect(html).not.toContain("옮겨");
   });
 
   it("is hidden when signed in or when sign-in is not set up", () => {
