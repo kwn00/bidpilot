@@ -23,7 +23,7 @@
 
 import { isBidId } from "../domain/ids";
 import type { Attachment, ContractMethod, Requirement } from "../domain/types";
-import { REGIONS, regionOf } from "../domain/match";
+import { JEONNAM_GWANGJU_PARTS, REGIONS, regionOf } from "../domain/match";
 import type { BidRow, Json } from "../db/types";
 import { toJson } from "../db/mappers";
 import type { G2bItem } from "./envelope";
@@ -443,11 +443,10 @@ export function mapRegionNames(names: readonly string[]): string[] | "nationwide
   const push = (v: string) => {
     if (!out.includes(v)) out.push(v);
   };
-  const halves = new Set(["광주광역시", "광주", "전라남도", "전남"]);
   const hasGwangju = cleaned.some((n) => n === "광주광역시" || n === "광주");
   const hasJeonnam = cleaned.some((n) => n === "전라남도" || n === "전남");
   for (const n of cleaned) {
-    if (halves.has(n)) {
+    if (JEONNAM_GWANGJU_PARTS.has(n)) {
       if (hasGwangju && hasJeonnam) push("전남광주");
       else push(n === "광주" ? "광주광역시" : n === "전남" ? "전라남도" : n);
       continue;

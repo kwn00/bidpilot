@@ -72,7 +72,7 @@ export function regionOf(name: string): string | null {
 
 // The former halves of 전남광주통합특별시 (official and short names). Each is
 // narrower than 전남광주 but lies inside it.
-const JEONNAM_GWANGJU_PARTS = new Set(["광주광역시", "광주", "전라남도", "전남"]);
+export const JEONNAM_GWANGJU_PARTS: ReadonlySet<string> = new Set(["광주광역시", "광주", "전라남도", "전남"]);
 
 /**
  * The REGIONS entry (시·도) a 참가 가능 지역 value lies in, or null when it
