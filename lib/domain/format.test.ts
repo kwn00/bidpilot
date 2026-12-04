@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  KR_WEEKDAY_HOLIDAYS,
   businessDayNumber,
   dDayLabel,
   daysUntil,
@@ -66,5 +67,17 @@ describe("business days", () => {
     const saturday = new Date("2026-12-05T03:00:00Z");
     expect(day(0, saturday)).toBe("2026-12-07"); // a weekend today counts from Monday
     expect(nextBusinessDays(3, friday).map(isoLocal)).toEqual(["2026-12-04", "2026-12-07", "2026-12-08"]);
+  });
+
+  it("skips listed public holidays only when asked", () => {
+    // 2026-12-25 is a Friday holiday.
+    const thursday = new Date("2026-12-24T03:00:00Z");
+    const monday = new Date("2026-12-28T03:00:00Z");
+    const day = (offset: number, now: Date, holidays?: ReadonlySet<string>) => isoLocal(kstDayStart(businessDayNumber(offset, now, holidays)));
+    expect(day(1, thursday)).toBe("2026-12-25");
+    expect(day(1, thursday, KR_WEEKDAY_HOLIDAYS)).toBe("2026-12-28");
+    expect(day(-1, monday, KR_WEEKDAY_HOLIDAYS)).toBe("2026-12-24");
+    expect(day(0, new Date("2026-12-25T03:00:00Z"), KR_WEEKDAY_HOLIDAYS)).toBe("2026-12-28");
+    expect(nextBusinessDays(3, thursday, KR_WEEKDAY_HOLIDAYS).map(isoLocal)).toEqual(["2026-12-24", "2026-12-28", "2026-12-29"]);
   });
 });

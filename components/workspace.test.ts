@@ -63,6 +63,16 @@ describe("visitorWorkspace", () => {
     expect(saved.customized).toBe(true);
     expect(saved.profile).toMatchObject({ companyName: "우리 회사", size: demo.size });
   });
+
+  it("never takes the demo company's 공통 참가자격 into a stored profile", () => {
+    // The demo is judged as if it confirmed all three; a visitor's own profile confirms only what they ticked.
+    expect(demo.declarations).toHaveLength(3);
+    const { declarations: _omit, ...older } = demo;
+    expect(visitorWorkspace(memory({ [PROFILE_KEY]: older }), LIVE, serverInit(), demo).profile.declarations).toEqual([]);
+    expect(visitorWorkspace(memory({ [PROFILE_KEY]: { ...demo, declarations: [] } }), LIVE, serverInit(), demo).profile.declarations).toEqual([]);
+    const some = visitorWorkspace(memory({ [PROFILE_KEY]: { ...demo, declarations: ["disqualification"] } }), LIVE, serverInit(), demo);
+    expect(some.profile.declarations).toEqual(["disqualification"]);
+  });
 });
 
 describe("visitorToggle", () => {

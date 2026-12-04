@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { getDemoData } from "../demo";
 import {
+  DECLARATIONS,
   REGIONS,
+  declarationApplies,
   effectiveRequirements,
   matchAll,
   matchBid,
@@ -283,9 +285,15 @@ describe("공통 조항 (general clauses)", () => {
 
   const confirmed: Profile = { ...profile, declarations: ["registration", "disqualification", "conglomerate"] };
 
-  it("the demo company confirms nothing: it is every new account's starting form", () => {
-    expect(profile.declarations).toEqual([]);
-    expect(matchBid(liveBid({ requirements: [...passing, ...all] }), profile, NOW).verdict).toBe("check");
+  it("the demo company is judged as if it confirmed every declaration, so visitors see 참여가능 notices", () => {
+    // Visitors and accounts without a saved profile are judged as the demo
+    // company. The company form starts these unticked (CompanyForm formStart).
+    expect(profile.declarations).toEqual(["registration", "disqualification", "conglomerate"]);
+    expect(profile.size).not.toBe("large");
+    for (const d of DECLARATIONS) expect(declarationApplies(profile, d)).toBe(true);
+    expect(matchBid(liveBid({ requirements: [...passing, ...all] }), profile, NOW).verdict).toBe("go");
+    const unconfirmed: Profile = { ...profile, declarations: [] };
+    expect(matchBid(liveBid({ requirements: [...passing, ...all] }), unconfirmed, NOW).verdict).toBe("check");
   });
 
   it("a company that confirmed every declaration gets 참여가능 on a notice of only 공통 조항", () => {

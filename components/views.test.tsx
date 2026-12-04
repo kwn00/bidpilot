@@ -9,7 +9,7 @@ import { WorkspaceProvider, normalizeProfile } from "./workspace";
 import { normalizeWatchlist } from "./watch-store";
 import { BidDetail } from "./BidDetail";
 import { TodayView } from "./TodayView";
-import { CompanyForm } from "./CompanyForm";
+import { CompanyForm, formStart } from "./CompanyForm";
 import { LoadFailed } from "./LoadFailed";
 import { WatchlistView } from "./WatchlistView";
 import { PrespecItem } from "./PrespecItem";
@@ -77,6 +77,9 @@ function wrap(node: ReactNode, mode: AppInfo["mode"] = "live", user: { signedIn?
     </AppInfoProvider>
   );
 }
+
+/** Server HTML without the markers React puts between adjacent text nodes. */
+const text = (html: string) => html.replace(/<!-- -->/g, "");
 
 const noJunk = (html: string) => {
   expect(html).not.toMatch(/NaN|undefined|Infinity/);
@@ -150,6 +153,71 @@ describe("TodayView with many notices", () => {
     const html = renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} truncatedAt={1000} />));
     expect(html).toContain("마감이 가까운 <!-- -->1,000<!-- -->건만 불러왔어요");
     expect(renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} />))).not.toContain("건만 불러왔어요");
+  });
+
+  it("counts notices new since the last business day began, not counting excluded ones", () => {
+    // NOW is Tuesday 2026-12-01 10:00 KST: the window starts Monday 11-30 00:00 KST.
+    const at = (id: string, postedAt: string, title = `가상 공고 ${id}`) =>
+      listBid(liveBid({ id: `R26BK0${id}-000`, no: `R26BK0${id}`, title, postedAt }));
+    const bids = [
+      at("1001", "2026-12-01T00:30:00Z"), // Tuesday 09:30 KST
+      at("1002", "2026-11-29T15:00:00Z"), // Monday 00:00 KST
+      at("1003", "2026-11-29T14:59:00Z"), // Sunday 23:59 KST: before the window
+      at("1004", "2026-11-30T05:00:00Z", "가상시 하드웨어 유지관리"), // hidden by the demo's 제외 키워드
+    ];
+    const html = text(renderToString(wrap(<TodayView bids={bids} prespecs={[]} now={NOW.toISOString()} />)));
+    expect(html).toContain("진행 중인 SW 공고 3건을");
+    expect(html).toContain("지난 영업일 이후 새로 올라온 공고는 2건입니다.");
+    expect(html).not.toContain("오늘 새로 올라온");
+  });
+
+  it("uses one five-business-day deadline window in the brief and the rail", () => {
+    // Tuesday 12-01: the window is Tue 12-01 … Mon 12-07.
+    const ready = (id: string, closeAt: string) =>
+      listBid(liveBid({ id: `R26BK0${id}-000`, no: `R26BK0${id}`, title: `가상 공고 ${id}`, closeAt, requirementsStatus: "extracted" }));
+    const bids = [
+      ready("2001", "2026-12-07T09:00:00Z"), // Monday 18:00 KST: the 5th business day
+      ready("2002", "2026-12-08T01:00:00Z"), // Tuesday 12-08: within 7 days, past 5 business days
+    ];
+    const html = text(renderToString(wrap(<TodayView bids={bids} prespecs={[]} now={NOW.toISOString()} />)));
+    expect(html).toContain("참여가능 공고 <span class=\"brief__num\">2</span>건");
+    expect(html).toContain("참여가능 공고 중 1건은 5영업일 안에 마감됩니다.");
+    expect(html).not.toContain("7일 안에");
+    expect(html).toContain("5영업일 안 마감");
+    expect(html).not.toContain("이번 주");
+    expect(html.match(/class="week__item"/g)?.length).toBe(1);
+    const none = text(renderToString(wrap(<TodayView bids={[bids[1]]} prespecs={[]} now={NOW.toISOString()} />)));
+    expect(none).not.toContain("영업일 안에 마감됩니다");
+    expect(none).toContain("5영업일 안에 마감하는 참여가능·확인필요 공고가 없어요.");
+  });
+
+  it("judges a visitor as the demo company, which has confirmed the 공통 조항, and says so", () => {
+    const general = (clause: "registration" | "disqualification" | "conglomerate") => ({
+      id: `g-${clause}`,
+      title: clause,
+      rule: { type: "general" as const, clause },
+      source: { kind: "attachment" as const, label: "입찰공고문", quote: "" },
+    });
+    const bid = listBid(
+      liveBid({
+        requirementsStatus: "extracted",
+        requirements: [...liveBid().requirements, general("registration"), general("disqualification"), general("conglomerate")],
+      }),
+    );
+    const html = text(renderToString(wrap(<TodayView bids={[bid]} prespecs={[]} now={NOW.toISOString()} />)));
+    expect(html).toContain("참여가능 공고 <span class=\"brief__num\">1</span>건");
+    expect(html).toMatch(/<p class="brief__demo">데모 회사 기준입니다\. <a class="link" href="\/company">내 회사로 바꾸기<\/a><\/p>/);
+    // A saved profile is the viewer's own company: no note.
+    const own = renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile, customized: true, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
+            <TodayView bids={[bid]} prespecs={[]} now={NOW.toISOString()} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+    expect(own).not.toContain("데모 회사 기준입니다");
   });
 
   it("leaves closed notices out of the feed", () => {
@@ -318,18 +386,74 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
     expect(html).toContain("이 항목과 상관없이 대기업 참여 제한은 공고마다 확인필요로 남습니다.");
   });
 
-  it("a new account starts from the demo company with every box unticked", () => {
+  const DEMO_NOTE = "데모 회사는 세 항목을 모두 확인한 것으로 보고 판정합니다.";
+  const demoForm = (bids: Bid[] = [], signedIn = true) =>
+    renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: signedIn ? "a@example.com" : null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn={signedIn} mode="live" liveAvailable>
+            <CompanyForm bids={bids} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+
+  it("a new account starts from the demo company with every box unticked, though the demo is judged as confirmed", () => {
+    // The demo company confirms all three (lib/demo); the form must not hand that to a real company.
+    expect(profile.declarations).toHaveLength(3);
+    for (const signedIn of [true, false]) {
+      const html = demoForm([], signedIn);
+      expect(html).toContain('id="declare-registration"');
+      expect(html).not.toMatch(/id="declare-[a-z]+" checked=""/);
+      expect(html).toContain(DEMO_NOTE);
+      expect(html).toContain('aria-describedby="declare-hint declare-demo"');
+      // Unticked boxes alone are not an edit: nothing to save or undo yet.
+      expect(html).toMatch(/<button type="submit" class="btn btn--accent" disabled="">/);
+    }
+  });
+
+  it("previews what saving the unticked demo form would change", () => {
+    const general = (clause: "registration" | "disqualification" | "conglomerate") => ({
+      id: `g-${clause}`,
+      title: clause,
+      rule: { type: "general" as const, clause },
+      source: { kind: "attachment" as const, label: "입찰공고문", quote: "" },
+    });
+    const bid = listBid(
+      liveBid({
+        requirementsStatus: "extracted",
+        requirements: [...liveBid().requirements, general("registration"), general("disqualification"), general("conglomerate")],
+      }),
+    );
+    const html = demoForm([bid]);
+    // 저장 전 (the feed now): 참여가능 1. This form, unticked: 확인필요 1.
+    expect(html).toMatch(/참여가능<\/dt><dd><span class="num">0<\/span><span class="delta is-down">-1<\/span>/);
+    expect(html).toMatch(/확인필요<\/dt><dd><span class="num">1<\/span><span class="delta is-up">\+1<\/span>/);
+  });
+
+  it("a saved profile keeps exactly its own boxes and shows no demo note", () => {
+    const own = { ...profile, companyName: "㈜우리", declarations: ["registration" as const, "conglomerate" as const] };
     const html = renderToString(
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
         <ToastProvider>
-          <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
+          <WorkspaceProvider init={{ profile: own, customized: true, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
             <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
     );
-    expect(html).toContain('id="declare-registration"');
-    expect(html).not.toMatch(/id="declare-[a-z]+" checked=""/);
+    expect(html).toMatch(/id="declare-registration" checked=""/);
+    expect(html).toMatch(/id="declare-conglomerate" checked=""/);
+    expect(html).not.toMatch(/id="declare-disqualification" checked=""/);
+    expect(html).not.toContain(DEMO_NOTE);
+    expect(html).toContain('aria-describedby="declare-hint"');
+  });
+
+  it("formStart clears the boxes only while the form edits the demo profile", () => {
+    const start = formStart(profile, false);
+    expect(start.declarations).toEqual([]);
+    expect({ ...start, declarations: profile.declarations }).toEqual(profile);
+    expect(formStart(profile, true)).toBe(profile);
   });
 });
 
@@ -393,10 +517,10 @@ describe("normalizing stored workspace data", () => {
     expect(p!.records[0]).toMatchObject({ amount: 1000, year: 2025, keywords: [] });
     expect(p!.interests).toEqual(["유지관리"]);
     expect(p!.amountMin).toBe(0);
-    // Saved before declarations existed: confirms nothing, even over a template that did.
+    // Saved before declarations existed: confirms nothing, though the demo template confirms all three.
+    expect(profile.declarations).toHaveLength(3);
     expect(p!.declarations).toEqual([]);
-    const confirmingTemplate = { ...profile, declarations: ["registration" as const, "disqualification" as const, "conglomerate" as const] };
-    expect(normalizeProfile({ companyName: "우리 회사" }, confirmingTemplate)!.declarations).toEqual([]);
+    expect(normalizeProfile({ companyName: "우리 회사" }, profile)!.declarations).toEqual([]);
     expect(normalizeProfile({ declarations: ["conglomerate", "nope", "registration"] }, profile)!.declarations).toEqual(["registration", "conglomerate"]);
     expect(normalizeProfile("nope", profile)).toBeNull();
     expect(normalizeWatchlist(["b01", 2, "b01"])).toEqual(["b01"]);

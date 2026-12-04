@@ -5,7 +5,8 @@ import Link from "next/link";
 import { ChevronDown, Info, Radar, Search } from "lucide-react";
 import type { Bid, ContractMethod, MatchResult, Prespec, Verdict } from "@/lib/domain/types";
 import { VERDICT_LABEL, matchEvery } from "@/lib/domain/match";
-import { dayOfMonth, daysUntil, longToday, nextBusinessDays, sameKstDay, shortDate, weekdayName } from "@/lib/domain/format";
+import { dayOfMonth, longToday, sameKstDay, shortDate, weekdayName } from "@/lib/domain/format";
+import { DEADLINE_BUSINESS_DAYS, closesOn, countPostedSince, deadlineDays, newNoticesSince } from "@/lib/domain/brief";
 import { BidCard } from "./BidCard";
 import { PrespecItem } from "./PrespecItem";
 import { SegmentedControl, useSettled } from "./controls";
@@ -21,9 +22,9 @@ type GroupKey = Verdict | "flat";
 const ORDER: Verdict[] = ["go", "check", "no"];
 /** Cards shown per group before "더 보기". */
 const PAGE = 30;
-/** Deadlines listed under the week strip before pointing to the feed. */
+/** Deadlines listed under the deadline strip before pointing to the feed. */
 const WEEK_LIST_MAX = 8;
-/** Dots that fit in one day cell of the week strip. */
+/** Dots that fit in one day cell of the deadline strip. */
 const WEEK_DOTS_MAX = 3;
 
 /** Lower-case and drop spaces, so "정보 시스템" finds "정보시스템". */
@@ -42,7 +43,7 @@ export function TodayView({
   /** Set when listBids() was cut at this many notices (the ones closing latest were left out). */
   truncatedAt?: number;
 }) {
-  const { profile, watchlist, toggleWatch } = useWorkspace();
+  const { profile, customized, watchlist, toggleWatch } = useWorkspace();
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("verdict");
   const [method, setMethod] = useState<Method>("all");
@@ -61,8 +62,12 @@ export function TodayView({
   const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
   const hiddenCount = every.length - matches.length;
   const counts = verdictCounts(matches);
-  const newToday = bids.filter((b) => sameKstDay(b.postedAt, now)).length;
-  const goThisWeek = matches.filter((m) => m.verdict === "go" && daysUntil(m.bid.closeAt, at) <= 7).length;
+  // One deadline window for the brief and the rail (lib/domain/brief.ts).
+  const days = useMemo(() => deadlineDays(at), [at]);
+  const goSoon = matches.filter((m) => m.verdict === "go" && closesOn(m.bid.closeAt, days)).length;
+  // New since the last business day began, so a Monday or early-morning brief
+  // is not "0 new"; notices hidden by 제외 키워드 are not counted.
+  const newCount = useMemo(() => countPostedSince(matches.map((m) => m.bid), newNoticesSince(at)), [matches, at]);
   const methods = useMemo(() => new Set(open.map((b) => b.method)), [open]);
   const watched = useMemo(() => new Set(watchlist), [watchlist]);
 
@@ -106,13 +111,13 @@ export function TodayView({
   const grouped = sort === "verdict" && filter === "all";
   const groups = grouped ? ORDER.map((v) => ({ v, items: list.filter((m) => m.verdict === v) })) : [];
 
-  // This week's deadlines for the go/check notices.
+  // Deadlines of the go/check notices on each day of the window.
   const week = useMemo(() => {
-    return nextBusinessDays(5, at).map((date) => ({
+    return days.map((date) => ({
       date,
       items: matches.filter((m) => m.verdict !== "no" && sameKstDay(m.bid.closeAt, date)),
     }));
-  }, [matches, at]);
+  }, [matches, days]);
   const weekItems = week.flatMap((d) => d.items.map((m) => ({ d: d.date, m })));
 
   const showAllByDeadline = () => {
@@ -168,8 +173,17 @@ export function TodayView({
           </h1>
           <p className="brief__lede">
             진행 중인 SW 공고 {matches.length}건을 {profile.companyName || "우리 회사"} 프로필과 대조했습니다.
-            {goThisWeek > 0 && ` 참여가능 공고 중 ${goThisWeek}건은 7일 안에 마감됩니다.`} 오늘 새로 올라온 공고는 {newToday}건입니다.
+            {goSoon > 0 && ` 참여가능 공고 중 ${goSoon}건은 ${DEADLINE_BUSINESS_DAYS}영업일 안에 마감됩니다.`}
+            {` 지난 영업일 이후 새로 올라온 공고는 ${newCount}건입니다.`}
           </p>
+          {!customized && (
+            <p className="brief__demo">
+              데모 회사 기준입니다.{" "}
+              <Link href="/company" className="link">
+                내 회사로 바꾸기
+              </Link>
+            </p>
+          )}
         </div>
         <div className="brief__panel">
           <dl
@@ -353,7 +367,7 @@ export function TodayView({
 
           <section className="rail__block" aria-labelledby="rail-week">
             <h2 id="rail-week" className="rail__title">
-              이번 주 마감
+              {`${DEADLINE_BUSINESS_DAYS}영업일 안 마감`}
             </h2>
             <ol className="week">
               {week.map(({ date, items }) => (
@@ -386,7 +400,7 @@ export function TodayView({
                 ))}
               </ul>
             ) : (
-              <p className="rail__empty">이번 주에 마감하는 참여가능·확인필요 공고가 없어요.</p>
+              <p className="rail__empty">{`${DEADLINE_BUSINESS_DAYS}영업일 안에 마감하는 참여가능·확인필요 공고가 없어요.`}</p>
             )}
             {weekItems.length > WEEK_LIST_MAX && (
               <p className="week__more">
