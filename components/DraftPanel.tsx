@@ -1,13 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { Copy, Download, RotateCcw, Sparkles, Square } from "lucide-react";
 import type { MatchResult, Profile } from "@/lib/domain/types";
 import { Markdown } from "./Markdown";
 import { fileStem, templateDraft } from "./drafts";
 import { copyText, downloadText, useAiStream } from "./ai";
 import { useAppInfo, useToast } from "./app-context";
+import { LoginLink } from "./account";
 
 export function DraftPanel({ match, profile }: { match: MatchResult; profile: Profile }) {
   const notify = useToast();
@@ -94,9 +94,7 @@ export function DraftPanel({ match, profile }: { match: MatchResult; profile: Pr
           {ai.needsLogin && (
             <>
               {" "}
-              <Link href="/login" className="link">
-                로그인
-              </Link>
+              <LoginLink className="link">로그인</LoginLink>
             </>
           )}
         </p>

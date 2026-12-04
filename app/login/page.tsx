@@ -10,13 +10,21 @@ import { signupsOpen } from "./signups";
 import styles from "./login.module.css";
 
 // 로그인: a 6-digit code sent by email (Supabase Auth OTP). Signing in is optional: every page
-// works for visitors, and sign-in only moves the profile and watchlist from
-// this browser to the account.
+// works for visitors. Signed in, the profile and watchlist are read from and
+// saved to the account (components/workspace.tsx), so they follow the viewer to
+// other devices. What a visitor saved in this browser before signing in is not
+// copied to the account: it stays in this browser and shows again after
+// signing out. In-app links arrive here with ?next= (lib/supabase/redirect.ts
+// loginHref), and signing in returns there.
 
 export const metadata: Metadata = {
   title: "로그인",
   robots: { index: false, follow: false },
 };
+
+/** What signing in does to the profile and watchlist: only what is saved afterwards goes to the account. */
+const ACCOUNT_NOTE =
+  "로그인한 뒤 저장한 우리 회사 프로필과 관심 공고는 계정에 보관되어 다른 기기에서도 이어집니다. 로그인 전에 이 브라우저에 저장한 값은 계정으로 옮겨지지 않고 이 브라우저에만 남습니다.";
 
 const LINK_ERROR = "로그인 링크가 만료됐거나 이미 사용됐어요. 새 코드를 받아 메일에 있는 6자리 숫자로 로그인해 주세요.";
 
@@ -71,7 +79,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
   if (!publicSupabaseEnv()) {
     return (
       <div className="page">
-        <Head lede="로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다." />
+        <Head lede={ACCOUNT_NOTE} />
         <div className={styles.wrap}>
           <p className="callout" role="note">
             <Info aria-hidden="true" size={16} />
@@ -119,8 +127,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
       <Head
         lede={
           inviteOnly
-            ? "지금은 초대받은 이메일 주소로만 로그인할 수 있어요. 초대가 필요하면 관리자에게 요청해 주세요. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
-            : "메일로 받은 6자리 코드를 입력하면 로그인됩니다. 비밀번호는 필요 없습니다. 로그인하면 우리 회사 프로필과 관심 공고가 계정에 저장되어 다른 기기에서도 이어집니다."
+            ? `지금은 초대받은 이메일 주소로만 로그인할 수 있어요. 초대가 필요하면 관리자에게 요청해 주세요. ${ACCOUNT_NOTE}`
+            : `메일로 받은 6자리 코드를 입력하면 로그인됩니다. 비밀번호는 필요 없습니다. ${ACCOUNT_NOTE}`
         }
       />
       <div className={styles.wrap}>

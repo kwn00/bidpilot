@@ -3,7 +3,7 @@ import { renderToString } from "react-dom/server";
 import { demoProfile } from "@/lib/demo";
 import type { AppInfo } from "./app-context";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/watchlist" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/watchlist", useSearchParams: () => new URLSearchParams() }));
 
 const { AppShell } = await import("./AppShell");
 
@@ -33,5 +33,11 @@ describe("AppShell footer", () => {
     const html = shell("live");
     expect(html).toContain("출처: 조달청 나라장터");
     expect(html).not.toContain("데모 데이터입니다");
+  });
+});
+
+describe("AppShell sidebar", () => {
+  it("sends a visitor to /login with the current page, so signing in returns there", () => {
+    expect(shell("live")).toContain('href="/login?next=%2Fwatchlist"');
   });
 });
