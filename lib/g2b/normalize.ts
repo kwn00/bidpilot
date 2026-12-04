@@ -5,8 +5,10 @@
 // id          bidNtceNo + "-" + bidNtceOrd (ord padded to 3 digits when numeric).
 //             A 정정공고 with a new 차수 is a new row; readers show the latest
 //             차수 per bid_no.
-// method      "협상" in 계약체결방법명 or 낙찰방법명 → negotiation; "적격" → qualification;
-//             anything else → other.
+// method      "협상" in 계약체결방법명 or 낙찰방법명 → negotiation; "적격심사" → qualification;
+//             anything else → other ("제안적격자" alone is not 적격심사).
+// ratios      tech_ratio / price_ratio from 기술능력평가 / 입찰가격평가 배점 비율, both or
+//             neither (see scoreRatios()).
 // local_gov   name heuristic, see isLocalGovName().
 // dates       nara timestamps are KST wall-clock ("2026-11-30 09:30:00"); stored as UTC ISO.
 // changed_at  chgDt, only when the notice really changed (see changedAt()).
@@ -119,8 +121,29 @@ export function groupByNotice(rows: readonly G2bItem[], noKey = "bidNtceNo", ord
 export function contractMethod(contract: string | undefined, award: string | undefined): ContractMethod {
   const text = `${contract ?? ""} ${award ?? ""}`;
   if (text.includes("협상")) return "negotiation";
-  if (text.includes("적격")) return "qualification";
+  // 적격심사 award texts all say so ("적격심사제-관리규정외 수기심사(총점입력)").
+  // "규격가격동시입찰-제안적격자 중 예가 내 최저가 투찰자" also contains 적격 but has no
+  // 낙찰하한율: the 적격심사 calculator does not model it.
+  if (text.includes("적격심사")) return "qualification";
   return "other";
+}
+
+/** A whole percent 0..100 ("90", "90.0"), else null. */
+function wholePercent(t: string | undefined): number | null {
+  if (!t || !/^\d{1,3}(?:\.0+)?$/.test(t)) return null;
+  const n = Number(t);
+  return n <= 100 ? n : null;
+}
+
+/**
+ * 기술·가격 배점 (techAbltEvlRt / bidPrceEvlRt) as a pair: both whole percents that
+ * sum to 100, else null ("" on notices without 배점, one value missing, decimals,
+ * garbage). supabase/migrations/0005_bid_ratios_and_method.sql applies the same rule.
+ */
+export function scoreRatios(item: G2bItem): { tech: number; price: number } | null {
+  const tech = wholePercent(field(item, BID_FIELDS.techRatio));
+  const price = wholePercent(field(item, BID_FIELDS.priceRatio));
+  return tech !== null && price !== null && tech + price === 100 ? { tech, price } : null;
 }
 
 // 시·도 names (official and short) that open a local-government agency name.
@@ -543,6 +566,7 @@ export function normalizeBid(item: G2bItem, facts: NoticeFacts, now: Date): Norm
 
   const attachments = attachmentsFromItem(item);
   for (const a of facts.extraAttachments ?? []) if (!attachments.some((x) => x.url === a.url)) attachments.push(a);
+  const ratios = scoreRatios(item);
 
   const row: BidWrite = {
     id: `${no}-${ord}`,
@@ -560,8 +584,8 @@ export function normalizeBid(item: G2bItem, facts: NoticeFacts, now: Date): Norm
     budget: amountField(item, BID_FIELDS.budget),
     base_price: null,
     lower_rate: rateField(item, BID_FIELDS.lowerRate),
-    tech_ratio: null,
-    price_ratio: null,
+    tech_ratio: ratios?.tech ?? null,
+    price_ratio: ratios?.price ?? null,
     local_gov: isLocalGovName(demand ?? undefined) || isLocalGovName(agency),
     posted_at: postedAt,
     question_at: null,

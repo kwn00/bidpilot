@@ -239,7 +239,7 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
                     ) : (
                       <>
                         <p className="incumbent__label">참가업체 수</p>
-                        <p className="incumbent__name incumbent__name--muted">수집 전</p>
+                        <p className="incumbent__name incumbent__name--muted">정보 없음</p>
                       </>
                     )}
                   </div>
@@ -250,8 +250,8 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
               </>
             ) : (
               <div className="empty empty--inline">
-                <p className="empty__title">경쟁 데이터 수집 전</p>
-                <p className="empty__text">같은 기관의 개찰 결과가 쌓이면 현 수행사와 참가업체 수, 기술점수 분포를 보여 드려요.</p>
+                <p className="empty__title">경쟁 데이터 없음</p>
+                <p className="empty__text">개찰 결과는 아직 수집하지 않아 현 수행사, 참가업체 수, 과거 기술점수 분포를 보여 드리지 못해요.</p>
               </div>
             )}
           </Section>
@@ -259,7 +259,11 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
           {priceTool === "negotiation" && (
             <Section
               title="가격점수 시뮬레이터"
-              eyebrow={bid.ratio ? `기술 ${bid.ratio.tech} : 가격 ${bid.ratio.price}` : "배점 확인 전 · 기술 90 : 가격 10 가정"}
+              eyebrow={
+                bid.ratio
+                  ? `공고 배점 · 기술 ${bid.ratio.tech} : 가격 ${bid.ratio.price}`
+                  : `배점 정보 없음 · 기술 ${DEFAULT_RATIO.tech} : 가격 ${DEFAULT_RATIO.price} 가정`
+              }
             >
               <NegotiationSimulator bid={bid} />
             </Section>

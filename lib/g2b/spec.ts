@@ -207,6 +207,13 @@ export const BID_FIELDS = {
   categoryLarge: "pubPrcrmntLrgClsfcNm",
   categoryMid: "pubPrcrmntMidClsfcNm",
   regionLimitName: "prtcptLmtRgnNm", // [S1] 참가제한지역 (also a search param)
+  /**
+   * 기술능력평가 / 입찰가격평가 배점 비율 (%), e.g. "90" / "10". Observed in stored list
+   * responses, 2026-12-04: present on every stored notice, "" when the notice has none;
+   * set on 협상 notices only, as 90/10, 80/20, 70/30 or 60/40.
+   */
+  techRatio: "techAbltEvlRt",
+  priceRatio: "bidPrceEvlRt",
   /** ntceSpecDocUrl1..10 / ntceSpecFileNm1..10 [S1] */
   specDocUrlPrefix: "ntceSpecDocUrl",
   specFileNamePrefix: "ntceSpecFileNm",

@@ -91,7 +91,10 @@ describe("BidDetail with live-shaped notices", () => {
     noJunk(html);
     expect(html).toContain("제한경쟁(최저가)");
     expect(html).toContain("미공개");
-    expect(html).toContain("경쟁 데이터 수집 전");
+    // No 개찰 결과 are collected: say so instead of promising them.
+    expect(html).toContain("경쟁 데이터 없음");
+    expect(html).toContain("개찰 결과는 아직 수집하지 않아");
+    expect(html).not.toContain("쌓이면");
     expect(html).toContain("첨부 문서 분석 대기 중");
     expect(html).toContain("공고 원문 열기");
     expect(html).toContain('href="https://www.g2b.go.kr/notice/R26BK01234567"');
@@ -115,14 +118,35 @@ describe("BidDetail with live-shaped notices", () => {
     noJunk(html);
     expect(html).toContain("투찰 구간 계산기");
     expect(html).toContain("추정가격 × 1.1");
+    // 기초금액 is not collected: never claim it is merely unpublished.
+    expect(html).toContain("기초금액은 아직 수집하지 않아");
+    expect(text(html)).toContain("기초금액(가정)");
+    expect(text(html)).toContain("낙찰하한율(가정)");
+    expect(html).toContain("공고 데이터에 낙찰하한율이 없어");
+    // A published 낙찰하한율 is not labelled as assumed.
+    const rated = text(renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification", estPrice: 90_000_000, lowerRate: 87.745 })} now={NOW.toISOString()} />)));
+    expect(rated).not.toContain("낙찰하한율(가정)");
+    expect(rated).toContain("기초금액(가정)");
   });
 
   it("runs the negotiation simulator without 배점 or 추정가격", () => {
     const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "negotiation" })} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html).toContain("가격점수 시뮬레이터");
-    expect(html).toContain("기술 90 : 가격 10 가정");
+    expect(html).toContain("배점 정보 없음 · 기술 90 : 가격 10 가정");
+    expect(html).toContain("공고 데이터에 기술·가격 배점이 없어 기술 90 : 가격 10으로 가정했습니다.");
+    expect(text(html)).toContain("가격 배점(가정) 10점");
     expect(html).toContain("투찰금액은 계산하지 않았어요");
+  });
+
+  it("labels the notice's own 배점 as such, with no 가정", () => {
+    const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "negotiation", ratio: { tech: 80, price: 20 } })} now={NOW.toISOString()} />));
+    noJunk(html);
+    expect(html).toContain("공고 배점 · 기술 80 : 가격 20");
+    expect(text(html)).toContain("공고의 가격 배점 20점");
+    expect(html).not.toContain("가정");
+    // 85% of the 80-point 기술 배점.
+    expect(text(html)).toContain("배점의 85%(68.0점)");
   });
 
   it("keeps the demo copy in demo mode", () => {
@@ -492,6 +516,23 @@ describe("drafts on live-shaped notices", () => {
       noJunk(text);
     }
     expect(memoMarkdown(m, profile, "의견", "입찰-2026-4567", NOW)).toContain("| 추정가격 | 미공개 |");
+  });
+
+  it("marks assumed 기초금액, 낙찰하한율 and 배점 as assumed, and the notice's 배점 as given", () => {
+    const qual = matchBid(liveBid({ method: "qualification", estPrice: 90_000_000 }), profile, NOW);
+    const memo = templateDraft(qual, profile);
+    expect(memo).toContain("(미수집, 추정가격 × 1.1로 가정)");
+    expect(memo).toContain("(공고에 없어 가정)");
+    expect(templateDraft(matchBid(liveBid({ method: "qualification", estPrice: 90_000_000, lowerRate: 87.745 }), profile, NOW), profile)).not.toContain(
+      "(공고에 없어 가정)",
+    );
+
+    const techScores = [{ winner: 85, runnerUp: 84.5 }];
+    const assumed = memoOpinion(matchBid(liveBid({ method: "negotiation", competition: { techScores } }), profile, NOW), profile);
+    expect(assumed).toContain("가격점수(배점 10점 가정)");
+    const given = matchBid(liveBid({ method: "negotiation", ratio: { tech: 80, price: 20 }, competition: { techScores } }), profile, NOW);
+    expect(memoOpinion(given, profile)).toContain("가격점수(배점 20점)");
+    expect(memoMarkdown(given, profile, "의견", "입찰-2026-4567", NOW)).toContain("기술 80 : 가격 20");
   });
 });
 

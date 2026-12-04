@@ -59,7 +59,7 @@ function RangeField({
   );
 }
 
-/** Default split when a negotiation notice does not publish its 배점. */
+/** Assumed split when the notice data has no 배점 (techAbltEvlRt / bidPrceEvlRt). */
 export const DEFAULT_RATIO = { tech: 90, price: 10 } as const;
 
 export function NegotiationSimulator({ bid }: { bid: Bid }) {
@@ -125,10 +125,10 @@ export function NegotiationSimulator({ bid }: { bid: Bid }) {
           </p>
         )}
         {!bid.ratio && (
-          <p className="tool__note">공고의 기술·가격 배점을 아직 확인하지 못해 기술 90 : 가격 10으로 가정했습니다.</p>
+          <p className="tool__note">공고 데이터에 기술·가격 배점이 없어 기술 90 : 가격 10으로 가정했습니다.</p>
         )}
         <p className="tool__fine">
-          가격 배점 {ratio.price}점, 모든 입찰가격이 추정가격의 80% 이상일 때의 산식(배점 × 최저입찰가격 ÷ 해당입찰가격)입니다. 80% 미만
+          {bid.ratio ? "공고의 가격 배점" : "가격 배점(가정)"} {ratio.price}점, 모든 입찰가격이 추정가격의 80% 이상일 때의 산식(배점 × 최저입찰가격 ÷ 해당입찰가격)입니다. 80% 미만
           구간은 다른 산식이 적용되어 계산하지 않습니다. 기술능력평가 점수가 배점의 85%({(ratio.tech * 0.85).toFixed(1)}점) 이상이어야
           협상적격자가 됩니다. 공고의 제안서 평가 기준을 함께 확인하세요.
         </p>
@@ -199,9 +199,9 @@ export function QualificationCalculator({
       </dl>
       {(assumed || bid.lowerRate === undefined) && (
         <p className="tool__note">
-          {assumed && "기초금액이 아직 공개되지 않아 추정가격 × 1.1(부가세 포함)로 가정했습니다. "}
-          {bid.lowerRate === undefined && `낙찰하한율은 공고에서 확인하지 못해 ${rate.toFixed(3)}%로 가정했습니다. `}
-          기초금액이 공개되면 다시 확인하세요.
+          {assumed && "기초금액은 아직 수집하지 않아 추정가격 × 1.1(부가세 포함)로 가정했습니다. "}
+          {bid.lowerRate === undefined && `공고 데이터에 낙찰하한율이 없어 ${rate.toFixed(3)}%로 가정했습니다. `}
+          투찰 전에 나라장터 공고에서 기초금액과 낙찰하한율을 확인하세요.
         </p>
       )}
 
