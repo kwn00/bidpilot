@@ -86,7 +86,8 @@ describe("createSupabaseSource", () => {
     expect(call.filters).toContainEqual(["eq", "is_sw", true]);
     expect(call.filters).toContainEqual(["order", "close_at", { ascending: true }]);
     expect(call.filters).toContainEqual(["order", "id", { ascending: true }]);
-    expect(call.filters).toContainEqual(["range", 0, LIST_LIMIT - 1]);
+    expect(call.filters).toContainEqual(["range", 0, 999]);
+    expect(db.calls).toHaveLength(1);
   });
 
   it("gives no slot to a notice that already closed, though bids_current still holds it for a day", async () => {
@@ -106,13 +107,27 @@ describe("createSupabaseSource", () => {
     expect((await ds.getWatchedBids([notSw.id]))[0]).toMatchObject({ id: notSw.id, state: "open" });
   });
 
-  it("reports a cut list although Supabase's Max rows (1,000) never returns a row past the limit", async () => {
+  it("reads past Supabase's Max rows (1,000) in pages, so notices closing later are not left out", async () => {
+    // 1,463 open notices: the 463 closing latest used to fall out of the feed.
+    const db = fakePostgrest({ tables: { bids_current: current(manyRows(1463)) } });
+    const { bids, truncated } = await listWith(db);
+    expect(bids).toHaveLength(1463);
+    expect(truncated).toBe(false);
+    expect(bids.at(-1)!.id).toBe(`R26BK${String(1462).padStart(8, "0")}-000`);
+    expect(db.calls.map((c) => filter(c, "range")!.slice(1))).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+    // Only the first page asks for the exact count.
+    expect(db.calls.map((c) => c.count)).toEqual(["exact", undefined]);
+  });
+
+  it("reports a cut list past LIST_LIMIT, keeping the ones that close soonest", async () => {
     const over = fakePostgrest({ tables: { bids_current: current(manyRows(LIST_LIMIT + 500)) } });
     const cut = await listWith(over);
-    expect(over.calls[0]!.returned).toBe(LIST_LIMIT);
+    expect(over.calls.reduce((n, c) => n + c.returned, 0)).toBe(LIST_LIMIT);
     expect(cut.bids).toHaveLength(LIST_LIMIT);
     expect(cut.truncated).toBe(true);
-    // The ones kept close soonest.
     expect(cut.bids.at(-1)!.id).toBe(`R26BK${String(LIST_LIMIT - 1).padStart(8, "0")}-000`);
 
     const exact = await listWith(fakePostgrest({ tables: { bids_current: current(manyRows(LIST_LIMIT)) } }));
@@ -120,12 +135,12 @@ describe("createSupabaseSource", () => {
     expect(exact.truncated).toBe(false);
   });
 
-  it("reports a cut list when the owner set Max rows below the limit", async () => {
-    const { bids, truncated } = await listWith(fakePostgrest({ maxRows: 400, tables: { bids_current: current(manyRows(600)) } }));
-    expect(bids).toHaveLength(400);
-    expect(truncated).toBe(true);
-    const all = await listWith(fakePostgrest({ maxRows: 400, tables: { bids_current: current(manyRows(400)) } }));
-    expect(all).toMatchObject({ truncated: false });
+  it("keeps reading when the owner set Max rows below the page size", async () => {
+    const db = fakePostgrest({ maxRows: 400, tables: { bids_current: current(manyRows(600)) } });
+    const { bids, truncated } = await listWith(db);
+    expect(bids).toHaveLength(600);
+    expect(truncated).toBe(false);
+    expect(db.calls.map((c) => filter(c, "range")![1])).toEqual([0, 400]);
   });
 
   it("falls back to the older bids query, logging once, while 0004 is not applied", async () => {
