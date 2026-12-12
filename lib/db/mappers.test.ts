@@ -155,6 +155,29 @@ describe("parseRequirements", () => {
   });
 });
 
+describe("parseRequirements: 소프트웨어사업자 신고 without a code", () => {
+  it("reads a stored manual item naming 컴퓨터관련서비스사업 as 업종 1468", () => {
+    const stored = [
+      {
+        id: "x-manual",
+        title: "소프트웨어사업자 등록",
+        rule: { type: "manual", reason: "4자리 업종코드가 문서에 없어 확인이 필요함" },
+        source: { kind: "attachment", label: "입찰공고문", quote: "「소프트웨어 진흥법」에 따른 소프트웨어사업자(컴퓨터관련서비스사업)로 등록한 업체" },
+      },
+      {
+        id: "x-manual-2",
+        title: "관리확인서",
+        rule: { type: "manual", reason: "제출 여부 확인" },
+        source: { kind: "attachment", label: "입찰공고문", quote: "소프트웨어사업자 일반 현황 관리확인서 1부" },
+      },
+    ];
+    expect(parseRequirements(stored).map((r) => r.rule)).toEqual([
+      { type: "license", anyOf: ["1468"] },
+      { type: "manual", reason: "제출 여부 확인" },
+    ]);
+  });
+});
+
 describe("parseAttachments / parseCompetition", () => {
   it("keeps only http(s) links", () => {
     expect(

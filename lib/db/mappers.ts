@@ -18,6 +18,7 @@ import type {
   RequirementsStatus,
 } from "../domain/types";
 import { DECLARATIONS, GENERAL_CLAUSES, regionOf } from "../domain/match";
+import { readSwBusinessRequirement } from "../domain/sw-license";
 import type { BidInsert, BidRow, Json, PrespecInsert, PrespecRow } from "./types";
 
 // ---- small coercions -----------------------------------------------------------
@@ -114,6 +115,8 @@ const UNREADABLE: Requirement = {
  * Requirement[] from a jsonb value. Malformed items are dropped; if any were,
  * one manual (확인필요) item is appended. Duplicate ids get a numeric suffix.
  * A non-array value yields [] (the engine treats "no requirements" as 확인필요).
+ * Older stored forms are read as the rule they state (upgradeLegacy,
+ * readSwBusinessRequirement).
  */
 export function parseRequirements(value: unknown): Requirement[] {
   if (!Array.isArray(value)) return [];
@@ -126,7 +129,7 @@ export function parseRequirements(value: unknown): Requirement[] {
       dropped++;
       continue;
     }
-    const r: Requirement = upgradeLegacy(parsed.data);
+    const r: Requirement = readSwBusinessRequirement(upgradeLegacy(parsed.data));
     const n = (seen.get(r.id) ?? 0) + 1;
     seen.set(r.id, n);
     out.push(n === 1 ? r : { ...r, id: `${r.id}-${n}` });
