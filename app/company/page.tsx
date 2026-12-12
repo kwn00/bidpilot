@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getDataSource, listBidsOrNull } from "@/lib/data";
-import { KNOWN_DP_PRODUCTS, KNOWN_LICENSES } from "@/lib/demo";
+import { KNOWN_DP_PRODUCTS, KNOWN_LICENSES } from "@/lib/domain/catalog";
 import { CompanyForm } from "@/components/CompanyForm";
 
 // 회사 프로필: the editable form and a live preview of how the open notices

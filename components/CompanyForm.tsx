@@ -124,8 +124,8 @@ export function CompanyForm({
   bidsFailed?: boolean;
   /** The server's clock (ISO), so the server HTML and hydration judge the same day. */
   now: string;
-  knownLicenses: LicenseHolding[];
-  knownDpProducts: string[];
+  knownLicenses: readonly LicenseHolding[];
+  knownDpProducts: readonly string[];
 }) {
   const notify = useToast();
   const { mode } = useAppInfo();

@@ -12,12 +12,8 @@ import { businessDayNumber, isoLocal, kstDayNumber, kstDayStart, kstParts } from
 
 const SW_LICENSE = { code: "1468", name: "소프트웨어사업자(컴퓨터관련서비스사업)" };
 
-export const KNOWN_LICENSES = [
-  SW_LICENSE,
-  { code: "0036", name: "정보통신공사업" },
-];
-
-export const KNOWN_DP_PRODUCTS = ["정보시스템유지관리서비스", "정보시스템개발서비스"];
+/** The profile form's choices live in lib/domain/catalog.ts; kept here for older imports. */
+export { KNOWN_DP_PRODUCTS, KNOWN_LICENSES } from "../domain/catalog";
 
 /** Notices the demo workspace starts with in 관심 공고. */
 export const DEMO_WATCHLIST: readonly string[] = ["b01", "b03"];

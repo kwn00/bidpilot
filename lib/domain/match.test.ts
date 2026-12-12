@@ -131,6 +131,17 @@ describe("direct production (직접생산확인)", () => {
     expect(check(m, "dp").status).toBe("unknown");
   });
 
+  it("reads 품명 joined by 또는, with 세부품명번호 or written short, as the same certificate", () => {
+    // E2E 2026-12: a company holding the certificate was marked 참여불가 for each of these.
+    const sw: Profile = { ...profile, directProduction: [{ product: "소프트웨어유지및지원서비스", validUntil: "2027-06-30" }] };
+    const maint: Profile = { ...profile, directProduction: [{ product: "정보시스템유지관리서비스", validUntil: "2027-06-30" }] };
+    const dp = (product: string) => liveBid({ requirements: [req("dp", { type: "directProduction", product })] });
+    expect(check(matchBid(dp("정보시스템유지관리서비스또는소프트웨어유지및지원서비스"), sw, NOW), "dp").status).toBe("pass");
+    expect(check(matchBid(dp("정보시스템유지관리서비스(8111189901)"), maint, NOW), "dp").status).toBe("pass");
+    expect(check(matchBid(dp("정보시스템유지관리"), maint, NOW), "dp").status).toBe("pass");
+    expect(check(matchBid(dp("정보시스템개발서비스또는패키지소프트웨어개발및도입서비스"), maint, NOW), "dp").status).toBe("fail");
+  });
+
   it("uses the Korean calendar day, not the server's UTC day", () => {
     // 2026-11-30 15:30 UTC is already 2026-12-01 00:30 in Seoul.
     const lateUtc = new Date("2026-11-30T15:30:00Z");
