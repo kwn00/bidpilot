@@ -1,10 +1,10 @@
 # 실데이터 전환 설정 (소유자용)
 
-코드는 `next-app` 브랜치에 준비되어 있습니다. Vercel에는 환경 변수 다섯 개(`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATA_GO_KR_SERVICE_KEY`, `ANTHROPIC_API_KEY`)가 들어가 있습니다. 아래 순서대로 하면 가상 데모 화면이 나라장터 실데이터로 바뀝니다.
+코드는 `main` 브랜치에 있고, `main`이 Vercel 프로덕션 브랜치입니다. Vercel에는 환경 변수 다섯 개(`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATA_GO_KR_SERVICE_KEY`, `ANTHROPIC_API_KEY`)가 들어가 있어야 합니다. 아래 순서대로 하면 가상 데모 화면이 나라장터 실데이터로 바뀝니다.
 
 - 키 값은 Vercel과 Supabase 대시보드에만 둡니다. 저장소, 대화, 이슈, 스크린숏에 붙여 넣지 마세요. 개발과 테스트에는 키 값이 필요 없습니다. 코드는 실행할 때 환경 변수를 읽기만 하고, 값이 없으면 데모 데이터로 동작합니다.
 - 각 단계 끝의 **확인**을 보고 다음 단계로 넘어가세요.
-- 순서가 중요합니다. 데이터베이스(1장)와 `CRON_SECRET`(3장)을 먼저 준비하고, 마지막에 프로덕션으로 병합합니다(4장).
+- 순서가 중요합니다. 데이터베이스(1장)와 `CRON_SECRET`(3장)을 먼저 준비하고, 마지막에 프로덕션 배포를 확인합니다(4장).
 
 ## 1. 데이터베이스 만들기 (SQL Editor)
 
@@ -74,9 +74,9 @@ Supabase 대시보드 → **Authentication → URL Configuration**에서 설정�
 
 ## 4. 프로덕션 배포
 
-정기 수집은 **프로덕션 배포에서만 자동으로 켜집니다**. 미리보기(Preview) 배포에서는 꺼진 채로 등록되므로, 같은 Supabase에 미리보기와 운영이 동시에 쓰는 일은 없습니다. `next-app` 브랜치의 미리보기 배포가 Vercel에서 정상 빌드되는 것은 확인되어 있습니다.
+정기 수집은 **프로덕션 배포에서만 자동으로 켜집니다**. 미리보기(Preview) 배포에서는 꺼진 채로 등록되므로, 같은 Supabase에 미리보기와 운영이 동시에 쓰는 일은 없습니다.
 
-1. GitHub에서 `next-app`을 Vercel 프로덕션 브랜치(보통 `main`)에 병합합니다.
+1. 변경은 작업 브랜치에서 PR로 올리고, GitHub에서 `main`에 병합합니다. `main`에 병합되면 Vercel이 프로덕션 배포를 시작합니다.
 2. Vercel 대시보드 → 프로젝트 → **Deployments**에서 새 프로덕션 배포가 **Ready**가 될 때까지 기다립니다.
 3. **Schedules** 화면에 `g2b-collect`, `g2b-extract` 두 일정이 보이는지 확인합니다.
 

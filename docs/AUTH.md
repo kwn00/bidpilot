@@ -21,7 +21,7 @@
 
 - Supabase 기본 메일 발송은 시험용입니다. **시간당 몇 통 수준의 매우 낮은 발송 한도**가 있고, 조직(팀) 구성원 주소로만 보내도록 제한되어 있습니다. 이 상태로 고객을 초대하면 "메일을 너무 자주 요청했어요" 또는 "이 주소로는 아직 로그인 메일을 보낼 수 없어요" 오류가 납니다.
 - 고객을 초대하기 전에 **Authentication → Emails → SMTP Settings**에서 자체 SMTP(예: Amazon SES, Resend, Postmark, 회사 메일 서버)를 연결하고, **Authentication → Rate Limits**에서 이메일 발송 한도를 필요한 만큼 올리세요. 보내는 주소의 도메인에 SPF, DKIM을 설정해야 스팸함으로 덜 갑니다.
-- 메일 템플릿(**Confirm signup**, **Magic Link**)은 4장의 코드 템플릿을 씁니다. 제목 예: "입찰파일럿 로그인 코드".
+- 메일 템플릿(**Confirm signup**, **Magic Link**)은 4장의 코드 템플릿과 제목을 씁니다.
 - 로그인 화면은 코드가 1시간 뒤 만료된다고 안내합니다. **Authentication → Providers → Email**의 Email OTP Expiration을 기본값(3600초)과 다르게 바꾸면 `app/login/LoginForm.tsx`의 안내 문구도 함께 고치세요.
 
 ## 3. 누가 가입할 수 있는가
