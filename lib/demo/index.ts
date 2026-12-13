@@ -138,6 +138,7 @@ function seeds(now: Date): { profile: Profile; bids: BidSeed[]; prespecs: Prespe
     bizNo: "123-45-67890",
     size: "small",
     region: "서울",
+    district: "",
     licenses: [SW_LICENSE],
     directProduction: [{ product: "정보시스템유지관리서비스", validUntil: isoFromToday(now, 240) }],
     creditGrade: "BBB0",

@@ -11,6 +11,7 @@
 import { z } from "zod";
 import type { Profile } from "../domain/types";
 import { CREDIT_GRADES, DECLARATIONS, regionOf } from "../domain/match";
+import { cleanDistrict } from "../domain/districts";
 
 export const PROFILE_LIMITS = {
   companyName: 100,
@@ -52,6 +53,8 @@ const profileSchema = z
       .trim()
       .max(20)
       .refine((r) => r === "" || regionOf(r) !== null),
+    // Optional: profiles and clients from before the field existed send none.
+    district: z.string().trim().max(20).default(""),
     licenses: z.array(z.object({ code: required(L.licenseCode), name: text(L.licenseName) })).max(L.licenses),
     directProduction: z
       .array(
@@ -87,7 +90,9 @@ const profileSchema = z
     // Optional: profiles and clients from before the field existed send none.
     declarations: z.array(z.enum(DECLARATIONS)).max(DECLARATIONS.length * 2).default([]),
   })
-  .refine((p) => p.amountMax > 0 && p.amountMin <= p.amountMax, { path: ["amountMax"], params: { range: true } });
+  .refine((p) => p.amountMax > 0 && p.amountMin <= p.amountMax, { path: ["amountMax"], params: { range: true } })
+  // A 시·군·구 must lie in the chosen 시·도.
+  .refine((p) => p.district === "" || cleanDistrict(regionOf(p.region) ?? "", p.district) !== "", { path: ["district"] });
 
 // ---- Korean messages ---------------------------------------------------------------
 
@@ -96,6 +101,7 @@ const FIELD: { [k: string]: string } = {
   bizNo: "사업자등록번호",
   size: "기업 규모",
   region: "본점 소재지",
+  district: "본점 소재 시·군·구",
   licenses: "등록 업종",
   directProduction: "직접생산확인",
   creditGrade: "신용등급",
@@ -182,6 +188,7 @@ export function parseProfileInput(input: unknown): ProfileParse {
       bizNo: p.bizNo,
       size: p.size,
       region: p.region === "" ? "" : (regionOf(p.region) ?? ""),
+      district: cleanDistrict(regionOf(p.region) ?? "", p.district),
       licenses: firstBy(p.licenses, (l) => l.code).map((l) => ({ code: l.code, name: l.name || l.code })),
       directProduction: firstBy(p.directProduction, (d) => d.product).map((d) => ({
         product: d.product,

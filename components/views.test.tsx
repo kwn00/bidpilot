@@ -379,6 +379,33 @@ describe("verdicts from the server render", () => {
   });
 });
 
+describe("CompanyForm: 본사 시·군·구", () => {
+  const render = (p: typeof profile) =>
+    renderToString(
+      <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
+        <ToastProvider>
+          <WorkspaceProvider init={{ profile: p, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
+            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+          </WorkspaceProvider>
+        </ToastProvider>
+      </AppInfoProvider>,
+    );
+
+  it("lists the 시·군·구 of the chosen 시·도 and selects the saved one", () => {
+    const html = render({ ...profile, region: "경기", district: "부천시" });
+    expect(html).toContain('id="district"');
+    expect(html).toMatch(/<option value="부천시" selected="">부천시<\/option>/);
+    expect(html).toContain("수원시");
+    expect(html).not.toContain(">해운대구<");
+  });
+
+  it("is disabled for 세종, which has no 시·군·구", () => {
+    const html = render({ ...profile, region: "세종", district: "" });
+    expect(html).toMatch(/<select id="district"[^>]*disabled=""/);
+    expect(html).toContain("해당 없음");
+  });
+});
+
 describe("CompanyForm: 공통 참가자격 확인", () => {
   it("shows one checkbox per declaration, checked as the profile says", () => {
     const some = { ...profile, declarations: ["disqualification" as const] };

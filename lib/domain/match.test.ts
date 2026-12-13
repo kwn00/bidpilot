@@ -173,10 +173,18 @@ describe("region", () => {
     expect(check(m, "region").status).toBe("pass");
   });
 
-  it("a 시·군 restriction cannot be decided from the 시·도 → 확인필요", () => {
+  it("a bare 시·군 is placed by the 시·도 that has it", () => {
+    // 수원시 is in 경기 only: a 서울 company is outside it.
     const m = matchBid(regionBid(["수원시"]), profile, NOW);
-    expect(m.verdict).toBe("check");
-    expect(check(m, "region").note).toBe("시·군 단위 지역 제한(수원시). 본점 소재 시·군을 확인");
+    expect(check(m, "region").status).toBe("fail");
+    // A 경기 company needs its 시·군·구 to tell.
+    const gg = check(matchBid(regionBid(["수원시"]), { ...profile, region: "경기" }, NOW), "region");
+    expect(gg.status).toBe("unknown");
+    expect(gg.note).toBe("본사 시·도(경기)의 일부 지역만 참가 가능(수원시). 프로필에 본사 시·군·구를 입력하면 판정");
+    // A name the official list does not have stays 확인필요.
+    const odd = check(matchBid(regionBid(["가람시"]), profile, NOW), "region");
+    expect(odd.status).toBe("unknown");
+    expect(odd.note).toBe("시·군 단위 지역 제한(가람시). 본점 소재 시·군을 확인");
   });
 
   it("a mix of 시·도 and 시·군 stays 확인필요 when the 시·도 does not match", () => {
@@ -218,7 +226,7 @@ describe("region", () => {
     const m = matchBid(regionBid(["충청북도 청주시", "경상남도 진주시"]), { ...profile, region: "충북" }, NOW);
     expect(m.verdict).toBe("check");
     expect(check(m, "region").note).toBe(
-      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 본점 소재 시·군·구를 확인",
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 프로필에 본사 시·군·구를 입력하면 판정",
     );
   });
 
@@ -228,7 +236,7 @@ describe("region", () => {
     expect(check(matchBid(mixed, { ...profile, region: "부산" }, NOW), "region").status).toBe("pass");
     // Only some 시·군 of the company's 시·도.
     expect(check(matchBid(mixed, { ...profile, region: "충북" }, NOW), "region").note).toBe(
-      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시, 충청북도 충주시). 본점 소재 시·군·구를 확인",
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시, 충청북도 충주시). 프로필에 본사 시·군·구를 입력하면 판정",
     );
     // Neither.
     expect(check(matchBid(mixed, profile, NOW), "region").note).toBe(
@@ -237,11 +245,11 @@ describe("region", () => {
     // A 시·군 in the company's 시·도 wins over a 시·군 whose 시·도 is unknown.
     const withBare = regionBid(["춘천시", "충청북도 청주시"]);
     expect(check(matchBid(withBare, { ...profile, region: "충북" }, NOW), "region").note).toBe(
-      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 본점 소재 시·군·구를 확인",
+      "본사 시·도(충북)의 일부 지역만 참가 가능(충청북도 청주시). 프로필에 본사 시·군·구를 입력하면 판정",
     );
-    // Otherwise the unknown 시·도 keeps it 확인필요 with the 시·군 wording.
+    // A bare 시·군 found in only one other 시·도 (춘천시 → 강원) cannot admit a 서울 company.
     expect(check(matchBid(withBare, profile, NOW), "region").note).toBe(
-      "시·군 단위 지역 제한(춘천시, 충청북도 청주시). 본점 소재 시·군을 확인",
+      "본사 소재지(서울)가 참가 가능 지역(춘천시, 충청북도 청주시)에 없음",
     );
   });
 
@@ -250,7 +258,7 @@ describe("region", () => {
     const local = check(matchBid(sub, { ...profile, region: "전남광주" }, NOW), "region");
     expect(local.status).toBe("unknown");
     expect(local.note).toBe(
-      "본사 시·도(전남광주)의 일부 지역만 참가 가능(전남광주통합특별시 북구, 전남광주통합특별시 광산구). 본점 소재 시·군·구를 확인",
+      "본사 시·도(전남광주)의 일부 지역만 참가 가능(전남광주통합특별시 북구, 전남광주통합특별시 광산구). 프로필에 본사 시·군·구를 입력하면 판정",
     );
     expect(check(matchBid(sub, profile, NOW), "region").status).toBe("fail");
     // Sub-regions written with the former names lie in 전남광주 too.
@@ -263,7 +271,7 @@ describe("region", () => {
     for (const half of ["광주광역시", "전라남도"]) {
       const local = check(matchBid(regionBid([half]), { ...profile, region: "전남광주" }, NOW), "region");
       expect(local.status).toBe("unknown");
-      expect(local.note).toBe(`본사 시·도(전남광주)의 일부 지역만 참가 가능(${half}). 본점 소재 시·군·구를 확인`);
+      expect(local.note).toBe(`본사 시·도(전남광주)의 일부 지역만 참가 가능(${half}). 프로필에 본사 시·군·구를 입력하면 판정`);
       const other = check(matchBid(regionBid([half]), profile, NOW), "region");
       expect(other.status).toBe("fail");
       expect(other.note).toBe(`본사 소재지(서울)가 참가 가능 지역(${half})에 없음`);
@@ -292,6 +300,85 @@ describe("region", () => {
     expect(check(matchBid(regionBid(["부산"]), { ...profile, region: "" }, NOW), "region").status).toBe("unknown");
     expect(check(matchBid(regionBid("nationwide"), profile, NOW), "region").note).toBe("지역 제한 없음(전국)");
     expect(check(matchBid(regionBid(["전국"]), { ...profile, region: "" }, NOW), "region").status).toBe("pass");
+  });
+});
+
+describe("region by 본사 시·군·구", () => {
+  const regionBid = (allowed: string[]) => liveBid({ requirements: [req("region", { type: "region", allowed })] });
+  const at = (region: string, district: string): Profile => ({ ...profile, region, district });
+  const note = (allowed: string[], p: Profile) => check(matchBid(regionBid(allowed), p, NOW), "region");
+
+  it("passes when the 시·군 is the company's, fails when it is another 시·군 of the same 시·도", () => {
+    const bucheon = ["경기도 부천시"];
+    expect(note(bucheon, at("경기", "부천시")).status).toBe("pass");
+    expect(note(bucheon, at("경기", "부천시")).note).toBe("본사 소재지(경기 부천시)가 참가 가능 지역에 포함");
+    const other = note(bucheon, at("경기", "수원시"));
+    expect(other.status).toBe("fail");
+    expect(other.note).toBe("본사 소재지(경기 수원시)가 참가 가능 지역(경기도 부천시)에 없음");
+    // Without a 시·군·구 it stays 확인필요.
+    expect(note(bucheon, at("경기", "")).status).toBe("unknown");
+  });
+
+  it("any one of several 시·군 admits the company", () => {
+    const list = ["충청북도 청주시", "충청북도 충주시", "경상남도 진주시"];
+    expect(note(list, at("충북", "충주시")).status).toBe("pass");
+    expect(note(list, at("충북", "제천시")).status).toBe("fail");
+    expect(note(list, at("경남", "진주시")).status).toBe("pass");
+    expect(note(list, at("경남", "창원시")).status).toBe("fail");
+  });
+
+  it("judges the 자치구 of 전남광주 (옛 광주광역시 구) and its 시·군", () => {
+    const gwangju = ["전남광주통합특별시 동구", "전남광주통합특별시 서구", "전남광주통합특별시 남구", "전남광주통합특별시 북구", "전남광주통합특별시 광산구"];
+    expect(note(gwangju, at("전남광주", "광산구")).status).toBe("pass");
+    expect(note(gwangju, at("전남광주", "순천시")).status).toBe("fail");
+    // The former names place their 시·군·구 the same way.
+    expect(note(["광주광역시 북구"], at("전남광주", "북구")).status).toBe("pass");
+    expect(note(["전라남도 순천시"], at("전남광주", "목포시")).status).toBe("fail");
+  });
+
+  it("splits 전남광주 into its former halves by the 시·군·구", () => {
+    expect(note(["광주광역시"], at("전남광주", "북구")).status).toBe("pass");
+    expect(note(["광주광역시"], at("전남광주", "나주시")).status).toBe("fail");
+    expect(note(["전라남도"], at("전남광주", "나주시")).status).toBe("pass");
+    expect(note(["전라남도"], at("전남광주", "광산구")).status).toBe("fail");
+    expect(note(["전남"], at("전남광주", "여수시")).status).toBe("pass");
+  });
+
+  it("a 일반구 restriction stays 확인필요 for a company in that 시", () => {
+    const wansan = ["전북특별자치도 전주시 완산구"];
+    const c = note(wansan, at("전북", "전주시"));
+    expect(c.status).toBe("unknown");
+    expect(c.note).toBe("구 단위 지역 제한(전북특별자치도 전주시 완산구). 본점 소재 구를 확인");
+    expect(note(wansan, at("전북", "군산시")).status).toBe("fail");
+  });
+
+  it("a bare name settles only when it names one 시·군·구 in the whole country", () => {
+    expect(note(["부천시"], at("경기", "부천시")).status).toBe("pass");
+    expect(note(["부천시"], at("경기", "고양시")).status).toBe("fail");
+    // 고성군 is in 강원 and 경남.
+    expect(note(["고성군"], at("강원", "고성군")).status).toBe("unknown");
+    expect(note(["고성군"], at("강원", "속초시")).status).toBe("fail");
+    expect(note(["고성군"], at("서울", "중구")).status).toBe("fail");
+    // 광주시 is 경기도 광주시, not the former 광주광역시.
+    expect(note(["광주시"], at("경기", "광주시")).status).toBe("pass");
+    expect(note(["광주시"], at("전남광주", "북구")).status).toBe("fail");
+  });
+
+  it("a name missing from the official list stays 확인필요 inside the company's 시·도", () => {
+    // 인천 중구 became 제물포구·영종구 on 2026-07-01.
+    expect(note(["인천광역시 중구"], at("인천", "제물포구")).status).toBe("unknown");
+    expect(note(["인천광역시 검단구"], at("인천", "검단구")).status).toBe("pass");
+    expect(note(["인천광역시 중구"], at("서울", "중구")).status).toBe("fail");
+  });
+
+  it("ignores a 시·군·구 that does not belong to the profile's 시·도", () => {
+    // A stale value (the 시·도 changed) must not decide anything.
+    expect(note(["경기도 부천시"], at("서울", "부천시")).status).toBe("fail");
+    expect(note(["서울특별시 중구"], at("서울", "부천시")).status).toBe("unknown");
+  });
+
+  it("the 시·도 itself still passes whatever the 시·군·구", () => {
+    expect(note(["경기도", "충청북도 청주시"], at("경기", "수원시")).status).toBe("pass");
   });
 });
 

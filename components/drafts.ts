@@ -36,7 +36,7 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
   const recLines = recs.length
     ? recs.map((r) => `  - ${r.title} (${r.agency}, ${r.year}년, ${formatWon(r.amount)})`).join("\n")
     : `  - ${TODO} 공고와 관련된 실적(회사 프로필의 수행 실적에서 찾지 못함)`;
-  const company = `${profile.companyName || TODO}, ${SIZE_LABEL[profile.size]}, ${profile.region ? `${regionLabel(profile.region)} 소재` : `소재지 ${TODO}`}`;
+  const company = `${profile.companyName || TODO}, ${SIZE_LABEL[profile.size]}, ${profile.region ? `${regionLabel(profile.region)}${profile.district ? ` ${profile.district}` : ""} 소재` : `소재지 ${TODO}`}`;
 
   if (bid.method === "negotiation") {
     const scope = bid.scope.length
