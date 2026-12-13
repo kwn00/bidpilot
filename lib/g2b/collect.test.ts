@@ -85,6 +85,8 @@ describe("runCollect (dry run, fake API)", () => {
     // v1.3: notices without attachment URLs are looked up one by one (the 협상 one has URLs).
     const attach = calls.filter((c) => c.operation === OPS.bidAttachments).map((c) => c.params.bidNtceNo);
     expect(attach.sort()).toEqual(["R26BK90000202", "R26BK90000404", "R26BK90000505"]);
+    // 업무구분코드 용역 goes with every attachment lookup.
+    expect(calls.filter((c) => c.operation === OPS.bidAttachments).every((c) => c.params.bsnsDivCd === "5")).toBe(true);
 
     const ids = (s.sample ?? []).map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(["R26BK90000101-000", "R26BK90000404-000", "R26BK90000505-000", "R26BK90000202-001"]));

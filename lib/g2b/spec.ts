@@ -1,11 +1,12 @@
 // 공공데이터포털 조달청 OpenAPI facts, in one place.
 //
-// data.go.kr cannot be reached from the environment this was written in, so
-// every fact below cites where it came from. Anything marked
-// `// UNVERIFIED` is a best reading of secondary sources: check it against
-// the first live run (collection_runs.error and the logged resultMsg) and the
-// official 활용가이드, then correct it here. Nothing else in lib/g2b hardcodes
-// an endpoint, operation or field name.
+// The API itself cannot be called from the environment this was written in, so
+// every fact below cites where it came from: the official data.go.kr pages [O1][O2],
+// the first live run [L1], or secondary sources. Anything marked `// UNVERIFIED`
+// has no official or live source yet: check it against a live response
+// (collection_runs.error and the logged resultMsg) or the 활용가이드 docx, then
+// correct it here. Nothing else in lib/g2b hardcodes an endpoint, operation,
+// parameter or field name.
 //
 // Confirmed by the first live run on Vercel (2026-12-01, `[collect] ok in 21s`, 43
 // requests): the v1.3 address (BidPublicInfoService02, `api v1.3`), numOfRows 999, the
@@ -38,6 +39,25 @@
 //      numOfRows 999 reported to work.
 // [S6] data.go.kr common gateway error table (web search 2026-11-30):
 //      10, 12, 20, 22, 23, 30, 31 ...
+// [O1] data.go.kr 조달청_나라장터 입찰공고정보서비스 (15129394), the dataset page
+//      https://www.data.go.kr/data/15129394/openapi.do and its catalog record
+//      https://data.go.kr/catalog/15129394/openapi.json, read 2026-12-13:
+//      End Point https://apis.data.go.kr/1230000/ad/BidPublicInfoService02,
+//      수정일 2026-11-10, 29 상세기능 including "입찰공고목록 정보에 대한 첨부파일정보조회",
+//      면허제한정보조회, 참가가능지역정보조회 and 용역조회; the 26.11.10 notice
+//      "전체 오퍼레이션에 대한 요청파라미터 조회기간 ... (기존) 1개월 (변경) 7일";
+//      신청 가능 트래픽 "개발계정 : 1,000"; the gateway error table (01, 04, 05, 10,
+//      12, 20, 22, 23, 29, 30, 31). Operation names themselves are not on the page.
+// [O2] data.go.kr catalog record https://data.go.kr/catalog/15129437/openapi.json,
+//      read 2026-12-13: 조달청_나라장터 사전규격정보서비스, basePath
+//      /1230000/ao/HrcspSsstndrdInfoService (no 02), dateModified 2026-08-10.
+// [L1] The first live run (2026-12-01), see the paragraph above.
+// [S7] Web search 2026-12-13, developer repos and PRs (JinhyeokKo/bid-mcp README,
+//      kakao-harris-lee/bid-vector-v2 PR 130, hyukcap-rgb/brobro PR 1): the
+//      attachment operation getBidPblancListInfoAtchFileInfo02 needs bsnsDivCd
+//      (1 물품, 5 용역); the 02 change came with data.go.kr notice
+//      NOTICE_0000000005128 of 2026-11-03, and the old URL stops 90 days after it
+//      (about 2027-02-01). The notice itself could not be read from here.
 // [M]  Field names remembered from the pre-2025 BidPublicInfoService04 용역
 //      response. Likely unchanged, not checked against the current service.
 // [T]  The task brief for this collector (owner's notes).
@@ -70,9 +90,11 @@ export const BID_SERVICE: ServiceSpec = {
   name: "입찰공고정보서비스",
   datasetId: "15129394",
   variants: [
-    // [S5] 활용가이드 v1.3 (2026-11-10). UNVERIFIED: secondary sources only.
+    // [O1] official End Point since 2026-11-10; [L1] answered with the 02 operation names.
     { id: "v1.3", baseUrl: "https://apis.data.go.kr/1230000/ad/BidPublicInfoService02", suffix: "02" },
-    // [S1][T] Post-차세대 (2025) address; said to stop ~90 days after 2026-11-03 [S5].
+    // [S1][T] Post-차세대 (2025) address. Fallback only: said to stop about 2027-02-01,
+    // 90 days after the 2026-11-03 notice [S5][S7]. Once it answers 12 / 404 the client
+    // simply keeps v1.3; remove this entry after that date.
     { id: "2025", baseUrl: "https://apis.data.go.kr/1230000/ad/BidPublicInfoService", suffix: "" },
   ],
 };
@@ -80,9 +102,10 @@ export const BID_SERVICE: ServiceSpec = {
 /** 조달청_나라장터 사전규격정보서비스. */
 export const PRESPEC_SERVICE: ServiceSpec = {
   name: "사전규격정보서비스",
-  datasetId: "15129437", // [S3] web search result for the catalog page. UNVERIFIED
+  datasetId: "15129437", // [O2]
   variants: [
-    // [S3]. [S5] reports the 02 rename did not touch this service. UNVERIFIED
+    // [S3][O2]: the official base path has no 02 and was last changed 2026-08-10, before the
+    // 2026-11-10 change of the bid service.
     { id: "2025", baseUrl: "https://apis.data.go.kr/1230000/ao/HrcspSsstndrdInfoService", suffix: "" },
   ],
 };
@@ -96,7 +119,7 @@ export const OPS = {
   bidLicenseLimit: "getBidPblancListInfoLicenseLimit",
   /** 참가가능지역정보 (all 업무구분 together) [S1] */
   bidRegion: "getBidPblancListInfoPrtcptPsblRgn",
-  /** 첨부파일 정보, split out of the list in v1.3 [S5]. Only called on the v1.3 address. UNVERIFIED */
+  /** 첨부파일정보조회, split out of the list in v1.3 [O1][S5][L1]. Only called on the v1.3 address. */
   bidAttachments: "getBidPblancListInfoAtchFileInfo",
   /** 용역 사전규격 목록 [S3] */
   prespecListServc: "getPublicPrcureThngInfoServc",
@@ -104,6 +127,13 @@ export const OPS = {
 
 /** Variants that have the attachments operation at all. */
 export const ATTACHMENT_OP_VARIANTS: readonly string[] = ["v1.3"];
+
+/**
+ * Extra parameters of the attachment operation. 업무구분코드 5 = 용역; [S7] says the v1.3
+ * operation requires it (1 물품, 5 용역). UNVERIFIED: secondary sources only. Sending it
+ * where it is not needed does no harm (the gateway ignores unknown parameters).
+ */
+export const ATTACHMENT_PARAMS = { bsnsDivCd: "5" } as const;
 
 // ---- request parameters ---------------------------------------------------------
 
@@ -120,29 +150,32 @@ export const INQRY_DIV = {
 /**
  * Range-query support of the eligibility and attachment operations.
  * [S1] uses inqryDiv=2 (by number) for both; inqryDiv=1 with a date range is
- * the documented pattern of the other operations. UNVERIFIED: if a range call
- * is rejected (resultCode 08/10/11), the collector falls back to
- * per-notice lookups within PER_NOTICE_LOOKUP_CAP.
+ * the documented pattern of the other operations. [L1]: the range call (inqryDiv=1)
+ * answered for both. If one is ever rejected (resultCode 08/10/11), the collector
+ * falls back to per-notice lookups within PER_NOTICE_LOOKUP_CAP.
  */
 export const RANGE_INQRY_DIV = INQRY_DIV.registered;
 
 /**
  * Largest calendar-day difference between inqryBgnDt and inqryEndDt.
- * [S4] 7 days since 2026-11-10; [S5] boundary: begin day + 6 at 23:59 is the
+ * [O1][S4] 7 days since 2026-11-10, for every operation; [S5] boundary: begin day + 6 at 23:59 is the
  * last accepted end. Applied to 사전규격 too, to be safe (its own limit may be
  * a month).
  */
 export const MAX_SPAN_DAYS = 6;
 
 /**
- * Rows per page. [S5] reports 999 accepted. UNVERIFIED: an operation that answers 07 at 999
- * is retried at SAFE_PAGE_SIZE and keeps it if that works (client.ts).
+ * Rows per page. [S5][L1]: 999 accepted on the list operations. An operation that answers 07
+ * at 999 is retried at SAFE_PAGE_SIZE and keeps it if that works (client.ts).
  */
 export const PAGE_SIZE = 999;
 /** [S1][S3] use 100 as their documented maximum. */
 export const SAFE_PAGE_SIZE = 100;
 
-/** Requests per operation per day on a development account. [T] UNVERIFIED */
+/**
+ * Requests per operation per day on a development account. [O1] "개발계정 : 1,000"; the page
+ * does not spell out the unit, per operation per day is the portal's usual rule [T].
+ */
 export const DAILY_LIMIT_PER_OPERATION = 1000;
 
 /** Per-notice fallback lookups allowed per operation per run (keeps the daily budget predictable). */
@@ -152,8 +185,8 @@ export const PER_NOTICE_LOOKUP_CAP = 40;
 
 /**
  * header.resultCode (JSON) or cmmMsgHeader.returnReasonCode (XML gateway
- * errors). [S2] 00, 03, 30; [S5] 07; [S6] 10, 12, 20, 22, 23, 30, 31;
- * the rest follow the usual data.go.kr table. UNVERIFIED where not cited.
+ * errors). [S2] 00, 03, 30; [S5] 07; [O1] 01, 04, 05, 10, 12, 20, 22, 23, 29, 30, 31.
+ * 02, 06, 08, 11, 21, 32 and 33 follow the usual data.go.kr table. UNVERIFIED: not in [O1].
  */
 export const RESULT_CODES = {
   ok: ["00", "0"],
@@ -164,12 +197,15 @@ export const RESULT_CODES = {
   quota: ["22"],
   /** 초당 요청 초과: retry after a pause [S6] */
   throttle: ["23"],
-  /** 등록되지 않은 서비스키(30), 기한 만료(31), 접근 거부(20), 일시 중지(21), 미등록 IP(32) [S2][S6] */
-  key: ["20", "21", "30", "31", "32", "33"],
+  /**
+   * 등록되지 않은 서비스키(30), 기한 만료(31), 접근 거부(20), 차단 IP(29) [O1];
+   * 일시 중지(21), 미등록 IP(32) [S2][S6]. All stop further calls in a run.
+   */
+  key: ["20", "21", "29", "30", "31", "32", "33"],
   /** 서비스 없음 또는 폐기(12) [S6] */
   noService: ["12"],
-  /** 날짜 형식(06), 필수값(08), 잘못된 파라미터(10), 필수 파라미터 없음(11) */
-  param: ["06", "08", "10", "11"],
+  /** 허용되지 않은 HTTP 요청(04) [O1], 날짜 형식(06), 필수값(08), 잘못된 파라미터(10) [O1], 필수 파라미터 없음(11) */
+  param: ["04", "06", "08", "10", "11"],
   /** 어플리케이션(01), DB(02), 서비스 시간 초과(05): transient, retried */
   server: ["01", "02", "05"],
 } as const;
@@ -186,18 +222,18 @@ export const BID_FIELDS = {
   contractMethod: "cntrctCnclsMthdNm", // [S1] 계약체결방법
   awardMethod: "sucsfbidMthdNm", // [M][T] 낙찰방법 UNVERIFIED
   estPrice: "presmptPrce", // [S1] 추정가격
-  budget: "asignBdgtAmt", // [M][T] 배정예산 UNVERIFIED
-  lowerRate: "sucsfbidLwltRate", // [M][T] 낙찰하한율 UNVERIFIED
+  budget: "asignBdgtAmt", // [M][T][L1] 배정예산
+  lowerRate: "sucsfbidLwltRate", // [M][T][L1] 낙찰하한율
   postedAt: "bidNtceDt", // [S1] 공고일시
   closeAt: "bidClseDt", // [S1] 입찰마감일시
   openAt: "opengDt", // [S1] 개찰일시
-  noticeKind: "ntceKindNm", // [M][T] 등록공고 / 변경공고 / 취소공고 ... UNVERIFIED
-  changedAt: "chgDt", // [M][T] 변경일시 UNVERIFIED
+  noticeKind: "ntceKindNm", // [M][T][L1] 등록공고 / 변경공고 / 재공고 / 취소공고
+  changedAt: "chgDt", // [M][T][L1] 변경일시
   changeReason: "chgNtceRsn", // [M][T] 변경공고사유 UNVERIFIED
-  detailUrl: "bidNtceDtlUrl", // [S1]
-  noticeUrl: "bidNtceUrl", // [M] fallback UNVERIFIED
-  workType: "srvceDivNm", // [M] 용역구분명 (일반용역/기술용역) UNVERIFIED
-  infoBiz: "infoBizYn", // [M][T] 정보화사업여부 UNVERIFIED
+  detailUrl: "bidNtceDtlUrl", // [S1][L1]
+  noticeUrl: "bidNtceUrl", // [M] fallback; bidNtceDtlUrl is always there [L1]. UNVERIFIED
+  workType: "srvceDivNm", // [M][L1] 용역구분명 (일반용역/기술용역)
+  infoBiz: "infoBizYn", // [M][T][L1] 정보화사업여부
   swBiz: "swBizObjYn", // [S3] on 사전규격; assumed to exist on some notices too. UNVERIFIED
   prespecNo: "bfSpecRgstNo", // [M] 사전규격등록번호; present on live notices (first run 2026-12-01)
   /**
