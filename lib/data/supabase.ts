@@ -20,9 +20,10 @@ import { CLOSED_GRACE_MS, LIST_LIMIT, WATCH_LOOKUP_MAX, type DataSource, type Vi
 // nothing here reads collection_runs.status ('warning' is not a success).
 
 // Columns the mappers read for a full notice. `raw` (the whole OpenAPI item)
-// and `extraction_meta` stay in the database; they can be large and no page shows them.
+// stays in the database: it can be large and no page shows it. `extraction_meta`
+// is read for the detail page only (which attachments were read, and why not).
 const BID_COLUMNS =
-  "id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,award_method,method,est_price,budget,base_price,lower_rate,tech_ratio,price_ratio,local_gov,posted_at,question_at,close_at,open_at,notice_kind,changed_at,change_reason,urgent,notice_url,attachments,keywords,summary,scope,requirements,requirements_status,competition,collected_at";
+  "id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,award_method,method,est_price,budget,base_price,lower_rate,tech_ratio,price_ratio,local_gov,posted_at,question_at,close_at,open_at,notice_kind,changed_at,change_reason,urgent,notice_url,attachments,keywords,summary,scope,requirements,requirements_status,competition,extraction_meta,collected_at";
 // What list cards, filters and the in-browser eligibility match read (see listBid).
 const LIST_COLUMNS =
   "id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,method,est_price,local_gov,posted_at,close_at,open_at,notice_kind,changed_at,urgent,keywords,requirements,requirements_status,competition,collected_at";
@@ -30,7 +31,7 @@ const LIST_COLUMNS =
 const ORD_COLUMNS = "id,bid_no,bid_ord,notice_kind,close_at,open_at,collected_at";
 const PRESPEC_COLUMNS = "id,title,agency,est_price,posted_at,opinion_close_at,linked_bid_ids,spec_urls,keywords,collected_at";
 
-type UnreadBidColumns = "is_sw" | "raw" | "extraction_meta" | "updated_at";
+type UnreadBidColumns = "is_sw" | "raw" | "updated_at";
 type ListColumns =
   | "id" | "bid_no" | "bid_ord" | "title" | "agency" | "demand_agency" | "work_type" | "contract_method" | "method"
   | "est_price" | "local_gov" | "posted_at" | "close_at" | "open_at" | "notice_kind" | "changed_at" | "urgent"
@@ -39,9 +40,10 @@ type OrdRow = Pick<BidRow, "id" | "bid_no" | "bid_ord" | "notice_kind" | "close_
 type UnreadPrespecColumns = "is_sw" | "raw";
 
 // bidFromRow / prespecFromRow take a full row; these fill the columns not selected.
-const UNREAD_BID: Pick<BidRow, UnreadBidColumns> = { is_sw: true, raw: {}, extraction_meta: null, updated_at: "" };
+const UNREAD_BID: Pick<BidRow, UnreadBidColumns> = { is_sw: true, raw: {}, updated_at: "" };
 const UNREAD_LIST: Omit<BidRow, ListColumns> = {
   ...UNREAD_BID,
+  extraction_meta: null,
   award_method: null,
   budget: null,
   base_price: null,

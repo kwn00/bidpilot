@@ -70,6 +70,92 @@ export function findQuote(quote: string, documents: readonly string[]): number {
   return -1;
 }
 
+/** Characters a quote may be widened by on each side to reach the start or end of its sentence. */
+export const QUOTE_WIDEN_MAX = 160;
+
+const SENTENCE_END = /[.。!?]/;
+
+/**
+ * `quote` widened to the whole sentence or line it stands in within `doc`.
+ * The model sometimes copies a fragment that starts or stops in the middle of
+ * a sentence; shown alone, it reads as if the screen cut it off. The text is
+ * taken from `doc` (our markers removed, whitespace collapsed). A side with no
+ * sentence end or line break within QUOTE_WIDEN_MAX characters is left where
+ * the quote was cut and marked with "…". Returns `quote` unchanged when it
+ * cannot be located character for character, or when the result would be
+ * longer than `max`.
+ */
+export function widenQuote(quote: string, doc: string, max: number): string {
+  const qkey = matchKey(quote);
+  if (qkey.length < MIN_QUOTE_KEY_LENGTH) return quote;
+  // Key of `doc` built character by character, with each key character's source range.
+  const skip = new Uint8Array(doc.length);
+  for (const m of doc.matchAll(MARKER_RE)) skip.fill(1, m.index, m.index + m[0].length);
+  let key = "";
+  const from: number[] = [];
+  const to: number[] = [];
+  for (let i = 0; i < doc.length; ) {
+    const ch = String.fromCodePoint(doc.codePointAt(i)!);
+    const next = i + ch.length;
+    if (!skip[i]) {
+      for (const k of matchKey(ch)) {
+        key += k;
+        from.push(i);
+        to.push(next);
+      }
+    }
+    i = next;
+  }
+  const at = key.indexOf(qkey);
+  if (at === -1) return quote;
+  const qStart = from[at];
+  const qEnd = to[at + qkey.length - 1];
+
+  const isBreak = (i: number) => doc[i] === "\n" || doc[i] === "〔" || doc[i] === "〕";
+  const endsSentence = (i: number) => SENTENCE_END.test(doc[i]) && (i + 1 >= doc.length || /\s/.test(doc[i + 1]));
+
+  let start = qStart;
+  let head = "";
+  // Already at a boundary: the text start, a line break or a sentence end, spaces aside.
+  let before = start - 1;
+  while (before >= 0 && doc[before] !== "\n" && /\s/.test(doc[before])) before--;
+  if (before >= 0 && !isBreak(before) && !endsSentence(before)) {
+    let found = -1;
+    for (let i = start - 1; i >= Math.max(0, qStart - QUOTE_WIDEN_MAX); i--) {
+      if (isBreak(i) || endsSentence(i)) {
+        found = i + 1;
+        break;
+      }
+      if (i === 0) found = 0;
+    }
+    if (found === -1) head = "…";
+    else start = found;
+  }
+
+  let end = qEnd;
+  let tail = "";
+  if (end < doc.length && !isBreak(end) && !endsSentence(end - 1)) {
+    let found = -1;
+    for (let i = end; i < Math.min(doc.length, qEnd + QUOTE_WIDEN_MAX); i++) {
+      if (isBreak(i)) {
+        found = i;
+        break;
+      }
+      if (endsSentence(i)) {
+        found = i + 1;
+        break;
+      }
+      if (i === doc.length - 1) found = doc.length;
+    }
+    if (found === -1) tail = "…";
+    else end = found;
+  }
+
+  const body = doc.slice(start, end).replace(MARKER_RE, " ").replace(/\s+/g, " ").trim();
+  const out = `${head}${body}${tail}`;
+  return body && out.length <= max ? out : quote;
+}
+
 /**
  * Share of characters that look like real text (Hangul, Latin letters,
  * digits, common punctuation). Scanned PDFs and fonts without a Unicode map

@@ -15,6 +15,15 @@ const DOC = [
 const item = (rule: unknown, quote: string, title = "항목", label = "제3조") => ({ title, rule, source: { label, quote } });
 
 describe("validateExtraction", () => {
+  it("shows a fragment the model copied as its whole sentence from the document", () => {
+    const v = validateExtraction(
+      { eligibilityFound: true, requirements: [item({ type: "directProduction", product: "정보시스템유지관리서비스" }, "유지관리 서비스」 직접생산확인", "직접생산확인")], summary: "", scope: [], keywords: [] },
+      [DOC],
+    );
+    expect(v?.requirements[0]?.quote).toBe("「정보시스템 유지관리 서비스」 직접생산확인 증명서를 보유한 자");
+  });
+
+
   it("keeps valid items and normalizes them to what the engine compares", () => {
     const v = validateExtraction(
       {

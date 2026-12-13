@@ -105,10 +105,19 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-/** Announces `text` once it has stopped changing for `delay` ms, instead of on every keystroke or slider step. */
+/**
+ * Text for an aria-live region: `text` once it has stopped changing for
+ * `delay` ms, instead of on every keystroke or slider step. Empty until `text`
+ * first changes: the same words are already on the page when it loads, and a
+ * hidden copy would make screen readers (and text copied from the page) read
+ * them twice.
+ */
 export function useSettled(text: string, delay = 500): string {
-  const [settled, setSettled] = useState(text);
+  const initial = useRef<string | null>(text);
+  const [settled, setSettled] = useState("");
   useEffect(() => {
+    if (initial.current !== null && text === initial.current) return;
+    initial.current = null;
     const t = window.setTimeout(() => setSettled(text), delay);
     return () => window.clearTimeout(t);
   }, [text, delay]);

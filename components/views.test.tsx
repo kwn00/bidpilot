@@ -17,6 +17,8 @@ import { DDay } from "./primitives";
 import type { WatchedBid } from "@/lib/data/source";
 import { memoMarkdown, memoOpinion, templateDraft } from "./drafts";
 import { listBid } from "./slim";
+import { BidCard } from "./BidCard";
+import { needsCheckLabel, titleStem } from "./labels";
 
 // Server-render the views with the shapes live notices have (no 추정가격,
 // 계약방법 'other', no competition data, attachments not read yet) and make
@@ -505,6 +507,102 @@ describe("dates from the server render", () => {
     const p = getDemoData(NOW).prespecs.find((x) => x.linkedBidIds.length === 0)!;
     expect(renderToString(<PrespecItem p={p} now={new Date(Date.parse(p.opinionCloseAt) + 60_000).toISOString()} />)).toContain("의견 마감됨");
     expect(renderToString(<PrespecItem p={p} now={new Date(Date.parse(p.opinionCloseAt) - 60_000).toISOString()} />)).toContain("의견 마감 ");
+  });
+});
+
+describe("attachments the extraction job could not read", () => {
+  const unreadMarker = {
+    id: "x-unread",
+    title: "읽지 못한 첨부 문서",
+    rule: { type: "manual" as const, reason: "첨부 문서 일부를 자동으로 읽지 못함. 해당 문서의 참가자격 확인" },
+    source: { kind: "attachment" as const, label: "첨부 문서", quote: "자동으로 읽지 못한 첨부: 규격서.pdf, 첨부.zip" },
+  };
+  const bid = liveBid({
+    requirementsStatus: "extracted",
+    attachments: [
+      { name: "입찰공고문.hwpx", url: "https://www.g2b.go.kr/file/1" },
+      { name: "규격서.pdf", url: "https://www.g2b.go.kr/file/2" },
+      { name: "첨부.zip", url: "https://www.g2b.go.kr/file/3" },
+      { name: "제안요청서.pdf", url: "https://www.g2b.go.kr/file/4" },
+    ],
+    attachmentReads: [
+      { name: "입찰공고문.hwpx", url: "https://www.g2b.go.kr/file/1", state: "read" },
+      { name: "규격서.pdf", url: "https://www.g2b.go.kr/file/2", state: "unread", reason: "스캔한 이미지 문서라 글자를 읽지 못함" },
+      { name: "첨부.zip", url: "https://www.g2b.go.kr/file/3", state: "unread", reason: "압축 파일은 자동으로 읽지 않음" },
+      { name: "제안요청서.pdf", url: "https://www.g2b.go.kr/file/4", state: "partial", reason: "길어서 앞부분만 읽음" },
+    ],
+    requirements: [...liveBid().requirements, unreadMarker],
+  });
+
+  it("names each unread file with its reason and a link, in the check and in the attachment list", () => {
+    const html = text(renderToString(wrap(<BidDetail bid={bid} now={NOW.toISOString()} />)));
+    noJunk(html);
+    expect(html).toContain("4개 중 2개는 자동으로 읽지 못했어요");
+    expect(html).toContain("읽지 못함 · 스캔한 이미지 문서라 글자를 읽지 못함");
+    expect(html).toContain("읽지 못함 · 압축 파일은 자동으로 읽지 않음");
+    expect(html).toContain("일부만 분석 · 길어서 앞부분만 읽음");
+    expect(html).toContain("자동 분석함");
+    // The check lists the files themselves instead of a one-line quote.
+    const check = html.slice(html.indexOf("읽지 못한 첨부 문서"), html.indexOf("경쟁 환경"));
+    expect(check).toContain('aria-label="자동으로 읽지 못한 첨부"');
+    expect(check).toContain('href="https://www.g2b.go.kr/file/2"');
+    expect(check).toContain("스캔한 이미지 문서라 글자를 읽지 못함");
+    expect(check).not.toContain("제안요청서.pdf");
+    expect(check).not.toContain("자동으로 읽지 못한 첨부: 규격서.pdf");
+  });
+
+  it("shows no reading where the job has not run, and keeps the old quote", () => {
+    const html = text(renderToString(wrap(<BidDetail bid={{ ...bid, attachmentReads: undefined }} now={NOW.toISOString()} />)));
+    expect(html).not.toContain("자동으로 읽지 못했어요");
+    expect(html).not.toContain("자동 분석함");
+    expect(html).toContain("자동으로 읽지 못한 첨부: 규격서.pdf, 첨부.zip");
+  });
+});
+
+describe("words said once", () => {
+  it("does not repeat 확인 필요 after a title that already ends with it", () => {
+    expect(needsCheckLabel("기술지원확약서 확인 필요")).toBe("기술지원확약서 확인 필요");
+    expect(needsCheckLabel("수행 실적 요건 없음 확인필요")).toBe("수행 실적 요건 없음 확인 필요");
+    expect(needsCheckLabel("공통 참가자격 확인")).toBe("공통 참가자격 확인 필요");
+    expect(needsCheckLabel("직접생산확인")).toBe("직접생산확인 확인 필요");
+    expect(titleStem("확인 필요")).toBe("확인 필요");
+
+    const m = matchBid(
+      liveBid({
+        requirementsStatus: "extracted",
+        requirements: [
+          {
+            id: "x-manual",
+            title: "기술지원확약서 확인 필요",
+            rule: { type: "manual", reason: "제조사 기술지원확약서 제출" },
+            source: { kind: "attachment", label: "공고문.hwp", quote: "제조사의 기술지원확약서를 제출하여야 함." },
+          },
+        ],
+      }),
+      profile,
+      NOW,
+    );
+    const card = text(renderToString(wrap(<BidCard match={m} watched={false} onToggleWatch={() => {}} companyName={profile.companyName} now={NOW.toISOString()} />)));
+    expect(card).toContain("기술지원확약서 확인 필요");
+    expect(card).not.toMatch(/확인 필요\s*확인 필요/);
+    expect(memoOpinion(m, profile)).not.toContain("확인 필요는");
+  });
+
+  it("lists 유사 수행 실적 once in a draft when the profile has no matching record", () => {
+    const none = { ...profile, records: [] };
+    for (const method of ["negotiation", "other"] as const) {
+      const draft = templateDraft(matchBid(liveBid({ method }), none, NOW), none);
+      expect(draft.match(/유사 수행 실적/g)).toHaveLength(1);
+      expect(draft).toContain("공고와 관련된 실적(회사 프로필의 수행 실적에서 찾지 못함)");
+    }
+  });
+
+  it("prints the simulator's result sentence once on the page", () => {
+    const html = text(renderToString(wrap(<BidDetail bid={liveBid({ method: "negotiation" })} now={NOW.toISOString()} />)));
+    const sentence = /가격점수가 [\d.]+점 (높|낮)습니다/g;
+    expect(html.match(sentence)).toHaveLength(1);
+    const qual = text(renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification", estPrice: 90_000_000 })} now={NOW.toISOString()} />)));
+    expect(qual.match(/하한가 이상일 확률/g)).toHaveLength(1);
   });
 });
 

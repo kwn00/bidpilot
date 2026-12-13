@@ -9,7 +9,7 @@ import type { MatchResult, Profile } from "@/lib/domain/types";
 import { SIZE_LABEL, STATUS_LABEL, VERDICT_LABEL, regionLabel } from "@/lib/domain/match";
 import { formatWon, fullDate, fullDateTime, kstParts, median } from "@/lib/domain/format";
 import { DEFAULT_LOWER_RATE, assumedBasePrice, qualificationBand } from "@/lib/domain/pricing";
-import { methodLabel } from "./labels";
+import { methodLabel, titleStem } from "./labels";
 
 const TODO = "[확인 필요]";
 
@@ -35,7 +35,7 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
   const recs = relevantRecords(m, profile);
   const recLines = recs.length
     ? recs.map((r) => `  - ${r.title} (${r.agency}, ${r.year}년, ${formatWon(r.amount)})`).join("\n")
-    : `  - ${TODO} 유사 수행 실적`;
+    : `  - ${TODO} 공고와 관련된 실적(회사 프로필의 수행 실적에서 찾지 못함)`;
   const company = `${profile.companyName || TODO}, ${SIZE_LABEL[profile.size]}, ${profile.region ? `${regionLabel(profile.region)} 소재` : `소재지 ${TODO}`}`;
 
   if (bid.method === "negotiation") {
@@ -140,7 +140,7 @@ export function memoOpinion(m: MatchResult, profile: Profile): string {
     parts.push(`등록된 프로필 기준으로 ${fail.map((f) => f.requirement.title).join(", ")} 요건을 충족하지 못해 참가자격이 없습니다.`);
   }
   if (unknown.length) {
-    const titles = unknown.map((u) => u.requirement.title).join(", ");
+    const titles = [...new Set(unknown.map((u) => titleStem(u.requirement.title)))].join(", ");
     parts.push(`${titles}${hasBatchim(titles) ? "은" : "는"} 공고 원문 확인이 필요합니다.`);
   }
   if (inc) {

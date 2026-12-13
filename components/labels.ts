@@ -73,4 +73,19 @@ export function companyInitial(name: string): string {
   return name.replace(/[㈜()\s]/g, "").slice(0, 1) || "?";
 }
 
+/**
+ * A requirement title without a trailing "확인", "확인 필요" or "확인 요망":
+ * titles read from documents often end that way ("기술지원확약서 확인 필요"),
+ * and the screens add their own "확인 필요".
+ */
+export function titleStem(title: string): string {
+  // A bare "확인" only after a space: "직접생산확인" is a name, not an instruction.
+  return title.replace(/(?:\s+확인|\s*확인\s*(?:필요|요망|요함))\s*$/, "").trim() || title.trim();
+}
+
+/** "<title> 확인 필요", said once even when the title already ends that way. */
+export function needsCheckLabel(title: string): string {
+  return `${titleStem(title)} 확인 필요`;
+}
+
 export const G2B_HOME = "https://www.g2b.go.kr";
