@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { CompanySize, DirectProduction, LicenseHolding, Profile, WorkRecord } from "@/lib/domain/types";
 import type { DataMode, SaveProfileResult } from "@/lib/data/source";
 import { CREDIT_GRADES, DECLARATIONS, regionOf } from "@/lib/domain/match";
+import { cleanDistrict } from "@/lib/domain/districts";
 import { kstParts } from "@/lib/domain/format";
 import { saveProfile as saveProfileAction, toggleWatch as toggleWatchAction } from "@/lib/data/actions";
 import { useToast } from "./app-context";
@@ -111,6 +112,7 @@ export function normalizeProfile(v: unknown, demo: Profile): Profile | null {
     bizNo: str(v.bizNo, demo.bizNo),
     size,
     region,
+    district: cleanDistrict(region, v.district),
     licenses,
     directProduction,
     creditGrade: credit,

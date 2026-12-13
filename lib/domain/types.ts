@@ -238,6 +238,11 @@ export interface Profile {
   size: CompanySize;
   /** 시·도 from `REGIONS` (본점 소재지). */
   region: string;
+  /**
+   * 시·군·구 of `region` from `DISTRICTS` (본점 소재 시·군·구), "" when not
+   * given. Settles 참가 가능 지역 written at 시·군·구 level.
+   */
+  district: string;
   licenses: LicenseHolding[];
   directProduction: DirectProduction[];
   creditGrade: string;

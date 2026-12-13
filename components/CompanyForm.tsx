@@ -14,6 +14,7 @@ import {
   regionLabel,
 } from "@/lib/domain/match";
 import { formatWon, isoLocal, kstParts } from "@/lib/domain/format";
+import { DISTRICTS, cleanDistrict, hasDistricts } from "@/lib/domain/districts";
 import { ModeBadge, useAppInfo, useToast } from "./app-context";
 import { AccountLine, SignInHint } from "./account";
 import { useWorkspace, type StoreMode } from "./workspace";
@@ -292,7 +293,11 @@ export function CompanyForm({
                   id="region"
                   className="input"
                   value={draft.region}
-                  onChange={(e) => set("region", e.target.value)}
+                  onChange={(e) => {
+                    const region = e.target.value;
+                    // The 시·군·구 belongs to the old 시·도; keep it only if it still fits.
+                    setDraft((d) => ({ ...d, region, district: cleanDistrict(region, d.district) }));
+                  }}
                   aria-describedby="region-hint"
                 >
                   {!REGIONS.includes(draft.region) && <option value="">선택하세요</option>}
@@ -304,6 +309,29 @@ export function CompanyForm({
                 </select>
                 <p id="region-hint" className="field__hint">
                   지역 제한은 법인등기부상 본점 소재지로 판단합니다.
+                </p>
+              </div>
+              <div className="field">
+                <label htmlFor="district" className="field__label">
+                  본사 시·군·구
+                </label>
+                <select
+                  id="district"
+                  className="input"
+                  value={cleanDistrict(draft.region, draft.district)}
+                  onChange={(e) => set("district", e.target.value)}
+                  disabled={!hasDistricts(draft.region)}
+                  aria-describedby="district-hint"
+                >
+                  <option value="">{hasDistricts(draft.region) ? "선택 안 함" : draft.region ? "해당 없음" : "시·도를 먼저 선택"}</option>
+                  {(DISTRICTS[draft.region] ?? []).map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <p id="district-hint" className="field__hint">
+                  시·군·구 단위로 지역을 제한한 공고를 바로 판정합니다. 비워 두면 확인필요로 둡니다.
                 </p>
               </div>
               <div className="field">

@@ -19,6 +19,7 @@ import type {
   RequirementsStatus,
 } from "../domain/types";
 import { DECLARATIONS, GENERAL_CLAUSES, regionOf } from "../domain/match";
+import { cleanDistrict } from "../domain/districts";
 import { readSwBusinessRequirement } from "../domain/sw-license";
 import { attachmentReads } from "../domain/attachments";
 import type { BidInsert, BidRow, Json, PrespecInsert, PrespecRow } from "./types";
@@ -348,6 +349,7 @@ export function profileFromJson(value: unknown, fallback: Profile): Profile | nu
     bizNo: typeof v.bizNo === "string" ? v.bizNo : fallback.bizNo,
     size,
     region,
+    district: cleanDistrict(region, v.district),
     licenses: list(v.licenses).flatMap((l) => {
       const code = str(l.code);
       return code ? [{ code, name: str(l.name) ?? code }] : [];
