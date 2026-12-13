@@ -84,6 +84,7 @@ import { normalizePrespec, type NormalizedPrespec, type PrespecWrite } from "./p
 import {
   ATTACHMENT_FIELDS,
   ATTACHMENT_OP_VARIANTS,
+  ATTACHMENT_PARAMS,
   BID_FIELDS,
   BID_SERVICE,
   INQRY_DIV,
@@ -757,7 +758,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       await mapLimit(missing, 4, async (n) => {
         if (stop || overBudget()) return;
         try {
-          const params: QueryParams = { inqryDiv: INQRY_DIV.byNumber, bidNtceNo: n.row.bid_no, bidNtceOrd: n.row.bid_ord };
+          const params: QueryParams = { ...ATTACHMENT_PARAMS, inqryDiv: INQRY_DIV.byNumber, bidNtceNo: n.row.bid_no, bidNtceOrd: n.row.bid_ord };
           const r = await client.list(BID_SERVICE, OPS.bidAttachments, params, { maxPages: 2 });
           // Rows of this 차수; rows that do not say which 차수 count for every 차수.
           const mine = r.items.filter((it) => !field(it, ATTACHMENT_FIELDS.ord) || noticeKey(it, ATTACHMENT_FIELDS.no, ATTACHMENT_FIELDS.ord) === n.row.id);

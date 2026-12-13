@@ -29,6 +29,16 @@ describe("parseEnvelope: result codes", () => {
     expect(err.retryable).toBe(false);
   });
 
+  it("29 (blocked IP) from the XML gateway stops like a key error, 04 is a parameter error", () => {
+    const blocked = catchError(() => parseEnvelope(gatewayXmlError("29", "BLACKLIST_IP_ACCESS_ERROR"), 200));
+    expect(blocked).toBeInstanceOf(G2bKeyError);
+    expect(blocked.code).toBe("29");
+    const http = catchError(() => parseEnvelope(gatewayXmlError("04", "HTTP_ERROR"), 200));
+    expect(http).toBeInstanceOf(G2bError);
+    expect(http.kind).toBe("param");
+    expect(http.retryable).toBe(false);
+  });
+
   it("30 and 31 from the XML gateway are key errors", () => {
     for (const [code, msg] of [
       ["30", "SERVICE_KEY_IS_NOT_REGISTERED_ERROR"],
