@@ -340,6 +340,9 @@ describe("createSupabaseSource", () => {
     const ds = (await createSupabaseSource())!;
     expect((await ds.getBid(bidRows[0]!.id))?.id).toBe(bidRows[0]!.id);
     expect(fake.calls[0]!.filters).toContainEqual(["eq", "id", bidRows[0]!.id]);
+    // The detail page shows which attachments were read; the OpenAPI item stays in the database.
+    expect(fake.calls[0]!.columns).toMatch(/\bextraction_meta\b/);
+    expect(fake.calls[0]!.columns).not.toMatch(/\braw\b|\*/);
     // A notice later found not to be SW still opens by id.
     expect(fake.calls[0]!.filters.some((f) => f[1] === "is_sw")).toBe(false);
     expect(await ds.getBid("")).toBeNull();

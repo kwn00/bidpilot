@@ -1458,6 +1458,29 @@ h1[tabindex="-1"]:focus,
   font-size: var(--fs-sm);
   text-wrap: pretty;
 }
+.check__files {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  list-style: none;
+}
+.check__files li {
+  display: grid;
+  gap: 1px;
+  overflow-wrap: anywhere;
+}
+.check__files a {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.check__file-reason {
+  font-size: var(--fs-2xs);
+  color: var(--check);
+}
 .check__quote {
   position: relative;
   display: grid;
@@ -2886,6 +2909,25 @@ select.input {
 .attach-list__link > svg {
   flex: none;
   margin-top: 3px;
+}
+.attach-list__link--plain {
+  color: var(--ink-2);
+}
+.attach-list__link--plain:hover {
+  background: none;
+}
+.attach-list__text {
+  display: grid;
+  gap: 2px;
+}
+.attach-list__state {
+  font-size: var(--fs-2xs);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.attach-list__state--unread,
+.attach-list__state--partial {
+  color: var(--check);
 }
 .prespec__link {
   display: inline-flex;

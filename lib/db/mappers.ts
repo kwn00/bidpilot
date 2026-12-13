@@ -8,6 +8,7 @@
 import { z } from "zod";
 import type {
   Attachment,
+  AttachmentRead,
   Bid,
   CompanySize,
   Competition,
@@ -19,6 +20,7 @@ import type {
 } from "../domain/types";
 import { DECLARATIONS, GENERAL_CLAUSES, regionOf } from "../domain/match";
 import { readSwBusinessRequirement } from "../domain/sw-license";
+import { attachmentReads } from "../domain/attachments";
 import type { BidInsert, BidRow, Json, PrespecInsert, PrespecRow } from "./types";
 
 // ---- small coercions -----------------------------------------------------------
@@ -153,6 +155,26 @@ export function parseAttachments(value: unknown): Attachment[] {
   return out;
 }
 
+/**
+ * What the extraction job read of each attachment, from bids.extraction_meta
+ * (`files`: [{ name, url, status, error }]). Undefined when the job has not
+ * recorded any file. Files with a URL that is not http(s) keep their name only.
+ */
+export function parseAttachmentReads(meta: unknown): AttachmentRead[] | undefined {
+  if (!isObject(meta) || !Array.isArray(meta.files)) return undefined;
+  const files = meta.files.flatMap((f) => {
+    if (!isObject(f)) return [];
+    const url = str(f.url);
+    return [{
+      name: str(f.name) ?? "첨부 파일",
+      url: url && /^https?:\/\//i.test(url) ? url : undefined,
+      status: str(f.status),
+      error: str(f.error),
+    }];
+  });
+  return files.length ? attachmentReads(files) : undefined;
+}
+
 export function parseCompetition(value: unknown): Competition {
   if (!isObject(value)) return {};
   const c: Competition = {};
@@ -219,6 +241,7 @@ export function bidFromRow(row: BidRow): Bid {
     cancelled: /취소/.test(kind) || undefined,
     noticeUrl: str(row.notice_url),
     attachments: parseAttachments(row.attachments),
+    attachmentReads: parseAttachmentReads(row.extraction_meta),
     keywords: strings(row.keywords),
     summary: row.summary ?? "",
     scope: strings(row.scope),

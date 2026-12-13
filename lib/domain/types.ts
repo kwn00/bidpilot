@@ -104,6 +104,21 @@ export interface Attachment {
 }
 
 /**
+ * What reading one attachment came to (live notices whose attachments the
+ * extraction job processed; see attachments.ts).
+ * - `read`: its text was analyzed
+ * - `partial`: only the start was analyzed (the file was long)
+ * - `unread`: not analyzed; `reason` says why (스캔 문서, 형식, 개수 상한, 오류)
+ */
+export interface AttachmentRead {
+  name: string;
+  url?: string;
+  state: "read" | "partial" | "unread";
+  /** Why, in plain Korean, when the state is not `read`. */
+  reason?: string;
+}
+
+/**
  * One bid notice (입찰공고). Dates are ISO 8601 timestamps (UTC or with an
  * offset); format them with the KST helpers in `format.ts`.
  */
@@ -155,6 +170,11 @@ export interface Bid {
   /** Link to the original notice on 나라장터. */
   noticeUrl?: string;
   attachments: Attachment[];
+  /**
+   * What the extraction job read of each attachment. Absent until it ran, and
+   * on list rows and demo notices.
+   */
+  attachmentReads?: AttachmentRead[];
   keywords: string[];
   summary: string;
   scope: string[];

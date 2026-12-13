@@ -11,13 +11,15 @@ import {
   FileSearch,
   FileSignature,
   FileText,
+  FileWarning,
   Quote,
   Zap,
 } from "lucide-react";
-import type { Bid } from "@/lib/domain/types";
+import type { AttachmentRead, Bid } from "@/lib/domain/types";
 import { STATUS_LABEL, matchBid } from "@/lib/domain/match";
 import { businessDayNumber, daysUntil, formatWon, fullDateTime, kstDayStart, mean, shortDate, timeOfDay } from "@/lib/domain/format";
 import { DEFAULT_LOWER_RATE, assumedBasePrice } from "@/lib/domain/pricing";
+import { attachmentsWithReads } from "@/lib/domain/attachments";
 import { DDay, Section, StatusIcon, VerdictChip, VerdictStamp } from "./primitives";
 import { BiddersBars, TechScoreChart } from "./charts";
 import { DEFAULT_RATIO, NegotiationSimulator, QualificationCalculator } from "./PriceTools";
@@ -72,9 +74,13 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
   const ratio = bid.ratio ?? DEFAULT_RATIO;
 
   const noticeHref = (live && safeHref(bid.noticeUrl)) || G2B_HOME;
-  const attachments = bid.attachments
-    .map((a) => ({ name: a.name, href: safeHref(a.url) }))
-    .filter((a): a is { name: string; href: string } => a.href !== null);
+  const reads = live ? (bid.attachmentReads ?? []) : [];
+  // A file with no safe link is listed only when the job recorded something about it.
+  const attachments = attachmentsWithReads(bid.attachments, reads)
+    .map((a, i) => ({ key: a.url ?? `${a.name}-${i}`, name: a.name, href: safeHref(a.url), read: a.read }))
+    .filter((a) => a.href !== null || a.read !== undefined);
+  const unreadFiles = attachments.filter((a) => a.read?.state === "unread");
+  const unreadCount = unreadFiles.length;
 
   const timeline: TimelineItem[] = [
     { label: "공고 게시", date: bid.postedAt },
@@ -193,16 +199,20 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
                       <span className={`check__status check__status--${x.status}`}>{STATUS_LABEL[x.status]}</span>
                     </p>
                     <p className="check__note">{x.note}</p>
-                    <blockquote className="check__quote">
-                      <Quote aria-hidden="true" size={14} />
-                      <p>{x.requirement.source.quote}</p>
-                      <footer>
-                        <span className={`src src--${x.requirement.source.kind}`}>
-                          {x.requirement.source.kind === "api" ? "공고 데이터" : "첨부 문서"}
-                        </span>
-                        {x.requirement.source.label}
-                      </footer>
-                    </blockquote>
+                    {x.requirement.id.startsWith("x-unread") && unreadFiles.length > 0 ? (
+                      <UnreadFileList files={unreadFiles} />
+                    ) : (
+                      <blockquote className="check__quote">
+                        <Quote aria-hidden="true" size={14} />
+                        <p>{x.requirement.source.quote}</p>
+                        <footer>
+                          <span className={`src src--${x.requirement.source.kind}`}>
+                            {x.requirement.source.kind === "api" ? "공고 데이터" : "첨부 문서"}
+                          </span>
+                          {x.requirement.source.label}
+                        </footer>
+                      </blockquote>
+                    )}
                   </div>
                 </li>
               ))}
@@ -325,14 +335,26 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
           {attachments.length > 0 && (
             <div className="scope-card">
               <h2 className="rail__title">첨부 문서</h2>
+              {unreadCount > 0 && (
+                <p className="scope__note">
+                  {attachments.length}개 중 {unreadCount}개는 자동으로 읽지 못했어요. 이 파일의 참가자격은 직접 열어 확인하세요.
+                </p>
+              )}
               <ul className="attach-list">
                 {attachments.map((a) => (
-                  <li key={a.href}>
-                    <a className="attach-list__link" href={a.href} target="_blank" rel="noopener noreferrer">
-                      <FileText aria-hidden="true" size={15} />
-                      <span>{a.name || "첨부 문서"}</span>
-                      <span className="sr-only">(새 창)</span>
-                    </a>
+                  <li key={a.key}>
+                    {a.href ? (
+                      <a className="attach-list__link" href={a.href} target="_blank" rel="noopener noreferrer">
+                        {a.read && a.read.state !== "read" ? <FileWarning aria-hidden="true" size={15} /> : <FileText aria-hidden="true" size={15} />}
+                        <AttachmentLabel name={a.name} read={a.read} />
+                        <span className="sr-only">(새 창)</span>
+                      </a>
+                    ) : (
+                      <span className="attach-list__link attach-list__link--plain">
+                        <FileWarning aria-hidden="true" size={15} />
+                        <AttachmentLabel name={a.name} read={a.read} />
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -343,5 +365,42 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
 
       <ApprovalMemo open={memoOpen} onClose={() => setMemoOpen(false)} match={match} profile={profile} />
     </div>
+  );
+}
+
+type FileRow = { key: string; name: string; href: string | null; read?: AttachmentRead };
+
+/** File name, and under it what the extraction job made of it (when it ran). */
+function AttachmentLabel({ name, read }: { name: string; read?: AttachmentRead }) {
+  return (
+    <span className="attach-list__text">
+      <span>{name || "첨부 문서"}</span>
+      {read && (
+        <span className={`attach-list__state attach-list__state--${read.state}`}>
+          {read.state === "read" ? "자동 분석함" : read.state === "partial" ? `일부만 분석 · ${read.reason}` : `읽지 못함 · ${read.reason}`}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The files behind the "읽지 못한 첨부 문서" check, each with its reason and a link to open it. */
+function UnreadFileList({ files }: { files: readonly FileRow[] }) {
+  return (
+    <ul className="check__files" aria-label="자동으로 읽지 못한 첨부">
+      {files.map((f) => (
+        <li key={f.key}>
+          {f.href ? (
+            <a href={f.href} target="_blank" rel="noopener noreferrer">
+              {f.name || "첨부 문서"}
+              <span className="sr-only">(새 창)</span>
+            </a>
+          ) : (
+            <span>{f.name || "첨부 문서"}</span>
+          )}
+          {f.read?.reason && <span className="check__file-reason">{f.read.reason}</span>}
+        </li>
+      ))}
+    </ul>
   );
 }

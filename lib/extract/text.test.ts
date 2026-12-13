@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanText, cutAt, extensionOf, findQuote, looksReadable, matchKey, pageMarker } from "./text";
+import { QUOTE_WIDEN_MAX, cleanText, cutAt, extensionOf, findQuote, looksReadable, matchKey, pageMarker, widenQuote } from "./text";
 
 describe("cleanText", () => {
   it("tidies whitespace and control characters but keeps lines", () => {
@@ -65,5 +65,45 @@ describe("cutAt / extensionOf", () => {
     expect(extensionOf("자료.tar.gz")).toBe("gz");
     expect(extensionOf("사업계획 v2.0")).toBe("");
     expect(extensionOf("첨부.7z")).toBe("7z");
+  });
+});
+
+describe("widenQuote (a fragment shown as the whole sentence)", () => {
+  const doc = [
+    pageMarker(2),
+    "가. 입찰참가자격",
+    "1) 중소기업자간 경쟁제품 직접생산확인 기준에 따라 정보시스템유지관리서비스 직접생산확인증명서를 소지한 자. 단, 공동수급체는 구성원 모두 소지해야 함.",
+    "2) 공고일 전일부터 입찰일까지 소프트웨어사업자로 신고한 자",
+  ].join("\n");
+
+  it("widens a fragment cut in the middle of a sentence to the sentence", () => {
+    expect(widenQuote("정보시스템유지관리서비스 직접생산확인증명서를", doc, 600)).toBe(
+      "1) 중소기업자간 경쟁제품 직접생산확인 기준에 따라 정보시스템유지관리서비스 직접생산확인증명서를 소지한 자.",
+    );
+  });
+
+  it("starts after the previous sentence and stops at the line end", () => {
+    expect(widenQuote("공동수급체는 구성원 모두", doc, 600)).toBe("단, 공동수급체는 구성원 모두 소지해야 함.");
+    expect(widenQuote("입찰일까지 소프트웨어사업자로", doc, 600)).toBe("2) 공고일 전일부터 입찰일까지 소프트웨어사업자로 신고한 자");
+  });
+
+  it("leaves a whole line or sentence as it is (spacing from the document)", () => {
+    expect(widenQuote("2) 공고일 전일부터 입찰일까지 소프트웨어사업자로 신고한 자", doc, 600)).toBe("2) 공고일 전일부터 입찰일까지 소프트웨어사업자로 신고한 자");
+    expect(widenQuote("가. 입찰참가자격", doc, 600)).toBe("가. 입찰참가자격");
+  });
+
+  it("matches across spacing and line-break differences and drops our page markers", () => {
+    const pdf = `제3조(입찰참가자격) ① 「소프트웨어 진흥법」에 따른\n${pageMarker(4)}\n소프트웨어사업자로 등록한 자`;
+    expect(widenQuote("「소프트웨어진흥법」에 따른 소프트웨어사업자로", pdf, 600)).toBe("제3조(입찰참가자격) ① 「소프트웨어 진흥법」에 따른 소프트웨어사업자로 등록한 자");
+  });
+
+  it("marks a side with no boundary nearby with …", () => {
+    const long = `${"가".repeat(QUOTE_WIDEN_MAX + 20)} 직접생산확인증명서를 소지한 자.`;
+    expect(widenQuote("직접생산확인증명서를 소지한", long, 600)).toBe("…직접생산확인증명서를 소지한 자.");
+  });
+
+  it("keeps the quote when it cannot be located or the sentence is too long", () => {
+    expect(widenQuote("문서에 없는 문장입니다", doc, 600)).toBe("문서에 없는 문장입니다");
+    expect(widenQuote("정보시스템유지관리서비스 직접생산확인증명서를", doc, 30)).toBe("정보시스템유지관리서비스 직접생산확인증명서를");
   });
 });

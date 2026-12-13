@@ -14,7 +14,7 @@
 import { z } from "zod";
 import type { CompanySize, Requirement, RequirementRule } from "../domain/types";
 import { CREDIT_GRADES, GENERAL_CLAUSES, REGIONS, regionOf } from "../domain/match";
-import { findQuote } from "./text";
+import { cutAt, findQuote, widenQuote } from "./text";
 
 // ---- what the model returns ---------------------------------------------------------
 
@@ -248,7 +248,7 @@ export function validateExtraction(value: unknown, documents: readonly string[])
       title,
       rule,
       label: line(item.data.source.label).slice(0, LIMITS.label),
-      quote: quote.length > LIMITS.quote ? `${quote.slice(0, LIMITS.quote).trimEnd()}…` : quote,
+      quote: quote.length > LIMITS.quote ? `${cutAt(quote, LIMITS.quote).trimEnd()}…` : widenQuote(quote, documents[doc], LIMITS.quote),
       doc,
     });
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getDemoData } from "../demo";
-import { bidFromRow, bidToRow, parseAttachments, parseCompetition, parseRequirements, prespecFromRow, profileFromJson } from "./mappers";
+import { bidFromRow, bidToRow, parseAttachmentReads, parseAttachments, parseCompetition, parseRequirements, prespecFromRow, profileFromJson } from "./mappers";
 import type { BidRow, PrespecRow } from "./types";
 
 const NOW = new Date("2026-12-01T01:00:00Z");
@@ -258,5 +258,32 @@ describe("profileFromJson", () => {
       "conglomerate",
     ]);
     expect(profileFromJson("x", demo.profile)).toBeNull();
+  });
+});
+
+describe("parseAttachmentReads (bids.extraction_meta.files)", () => {
+  it("turns the job's file outcomes into readings", () => {
+    const meta = {
+      model: "m",
+      files: [
+        { name: "공고문.pdf", url: "https://www.g2b.go.kr/f/1", status: "ok", kind: "pdf", chars: 1200 },
+        { name: "규격서.pdf", url: "https://www.g2b.go.kr/f/2", status: "unsupported", error: "텍스트를 읽을 수 없음(스캔한 문서일 수 있음)" },
+        { name: "첨부.zip", url: "javascript:alert(1)", status: "skipped", error: "압축 파일(.zip)은 읽지 않음" },
+        "junk",
+      ],
+    };
+    expect(parseAttachmentReads(meta)).toEqual([
+      { name: "공고문.pdf", url: "https://www.g2b.go.kr/f/1", state: "read" },
+      { name: "규격서.pdf", url: "https://www.g2b.go.kr/f/2", state: "unread", reason: "스캔한 이미지 문서라 글자를 읽지 못함" },
+      { name: "첨부.zip", state: "unread", reason: "압축 파일은 자동으로 읽지 않음" },
+    ]);
+    expect(bidFromRow(row({ extraction_meta: meta })).attachmentReads).toHaveLength(3);
+  });
+
+  it("is undefined until the job has recorded files", () => {
+    expect(parseAttachmentReads(null)).toBeUndefined();
+    expect(parseAttachmentReads({ error: "x" })).toBeUndefined();
+    expect(parseAttachmentReads({ files: [] })).toBeUndefined();
+    expect(bidFromRow(row()).attachmentReads).toBeUndefined();
   });
 });

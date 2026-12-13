@@ -3,7 +3,7 @@ import { Bookmark, BookmarkCheck, FilePenLine, FileSearch, Zap } from "lucide-re
 import type { MatchResult } from "@/lib/domain/types";
 import { shortDate } from "@/lib/domain/format";
 import { DDay, ScoreRing, StatusIcon, VerdictChip } from "./primitives";
-import { methodShort, money, requirementsTag } from "./labels";
+import { methodShort, money, needsCheckLabel, requirementsTag } from "./labels";
 import { ModeBadge } from "./app-context";
 
 // One notice in a feed. Rendered inside client lists (it takes a handler),
@@ -90,7 +90,7 @@ export function BidCard({
           {issues.slice(0, 2).map((c) => (
             <li key={c.requirement.id} className={`reason reason--${c.status}`}>
               <StatusIcon status={c.status} />
-              <span>{c.status === "fail" ? c.note : `${c.requirement.title} 확인 필요`}</span>
+              <span>{c.status === "fail" ? c.note : needsCheckLabel(c.requirement.title)}</span>
             </li>
           ))}
         </ul>
