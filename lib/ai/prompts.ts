@@ -76,7 +76,7 @@ function companyFacts(profile: Profile) {
   return {
     회사명: profile.companyName || TODO,
     규모: SIZE_LABEL[profile.size],
-    소재지: profile.region ? regionLabel(profile.region) : TODO,
+    소재지: profile.region ? `${regionLabel(profile.region)}${profile.district ? ` ${profile.district}` : ""}` : TODO,
     신용평가등급: profile.creditGrade || TODO,
     등록업종: profile.licenses.map((l) => `${l.name} [${l.code}]`),
     직접생산확인: profile.directProduction.map((d) => `${d.product}${d.validUntil ? ` (~${d.validUntil})` : ""}`),

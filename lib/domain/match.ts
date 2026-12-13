@@ -13,6 +13,7 @@ import type {
 } from "./types";
 import { formatWon, isoLocal, kstParts } from "./format";
 import { checkDirectProduction } from "./products";
+import { FORMER_GWANGJU, cleanDistrict, isDistrictOf, regionsWithDistrict } from "./districts";
 
 // Deterministic eligibility engine.
 // Every requirement resolves to pass / fail / unknown with a one-line reason.
@@ -200,6 +201,103 @@ export function effectiveRequirements(bid: Bid): Requirement[] {
   return list;
 }
 
+// ---- 참가 가능 지역 -------------------------------------------------------------
+
+/** Where one 참가 가능 지역 value puts the company: inside, outside, or cannot tell (with why). */
+type Place = { kind: "in" } | { kind: "out" } | { kind: "maybe"; why: "noDistrict" | "subDistrict" | "unclear" };
+
+const IN: Place = { kind: "in" };
+const OUT: Place = { kind: "out" };
+const maybe = (why: "noDistrict" | "subDistrict" | "unclear"): Place => ({ kind: "maybe", why });
+
+const GWANGJU_HALF = new Set(["광주광역시", "광주"]);
+const JEONNAM_HALF = new Set(["전라남도", "전남"]);
+
+/**
+ * One value of 참가 가능 지역 against the company's 시·도 (`region`) and
+ * 시·군·구 (`district`, "" when not given). Values come as the collector and
+ * extractor write them: a 시·도 ("경기", "서울특별시"), one former half of
+ * 전남광주 ("광주광역시"), a 시·군·구 under its 시·도 ("경기도 부천시",
+ * "전남광주통합특별시 북구"), possibly with a 일반구 after it ("전북특별자치도
+ * 전주시 완산구"), or a bare 시·군·구 ("부천시").
+ */
+function placeOf(value: string, region: string, district: string): Place {
+  const name = value.trim();
+  const short = regionOf(name);
+  if (short) return short === region ? IN : OUT;
+
+  const words = name.split(/\s+/).filter(Boolean);
+  const joined = words.join("");
+  // One former half of 전남광주: the company's 시·군·구 says which half it is in.
+  const gwangju = GWANGJU_HALF.has(joined);
+  if (gwangju || JEONNAM_HALF.has(joined)) {
+    if (region !== "전남광주") return OUT;
+    if (!district) return maybe("noDistrict");
+    return FORMER_GWANGJU.includes(district) === gwangju ? IN : OUT;
+  }
+
+  const province = words.length >= 2 ? provinceOf(name) : null;
+  if (province) {
+    if (province !== region) return OUT;
+    const [, sigungu, ...rest] = words;
+    if (!isDistrictOf(region, sigungu)) return maybe("unclear"); // a name not in the official list
+    if (!district) return maybe("noDistrict");
+    if (sigungu !== district) return OUT;
+    // A 일반구 ("전주시 완산구"): the profile names the 시 only.
+    return rest.length > 0 ? maybe("subDistrict") : IN;
+  }
+
+  // A bare 시·군·구, or a value whose 시·도 cannot be told.
+  if (words.length !== 1) return maybe("unclear");
+  const regions = regionsWithDistrict(joined);
+  if (regions.length === 0) return maybe("unclear");
+  if (!regions.includes(region)) return OUT;
+  if (!district) return maybe("noDistrict");
+  if (joined !== district) return OUT;
+  // "중구" or "고성군" names a 시·군·구 in more than one 시·도.
+  return regions.length === 1 ? IN : maybe("unclear");
+}
+
+/**
+ * 참가 가능 지역 (a list): 참여가능 when any value admits the company,
+ * 확인필요 when one might and the profile cannot tell, otherwise 참여불가.
+ * The 시·군·구 counts only when it belongs to the profile's 시·도.
+ */
+function checkRegion(
+  values: readonly string[],
+  profile: Profile,
+  result: (status: CheckStatus, note: string) => CheckResult,
+): CheckResult {
+  const allowed = values.map((a) => regionOf(a) ?? a.trim());
+  if (allowed.includes("전국")) return result("pass", "지역 제한 없음(전국)");
+  const region = profile.region;
+  if (!region) return result("unknown", "본사 소재지가 입력되지 않음");
+  if (allowed.includes(region) || (region === "전남광주" && coversJeonnamGwangju(allowed))) {
+    return result("pass", `본사 소재지(${region})가 참가 가능 지역에 포함`);
+  }
+  const district = cleanDistrict(region, profile.district);
+  const places = allowed.map((a) => ({ value: a, place: placeOf(a, region, district) }));
+  const where = district ? `${region} ${district}` : region;
+  if (places.some((p) => p.place.kind === "in")) return result("pass", `본사 소재지(${where})가 참가 가능 지역에 포함`);
+
+  const why = (w: string) => places.filter((p) => p.place.kind === "maybe" && p.place.why === w).map((p) => p.value);
+  const noDistrict = why("noDistrict");
+  if (noDistrict.length > 0) {
+    return result(
+      "unknown",
+      `본사 시·도(${region})의 일부 지역만 참가 가능(${noDistrict.join(", ")}). 프로필에 본사 시·군·구를 입력하면 판정`,
+    );
+  }
+  const sub = why("subDistrict");
+  if (sub.length > 0) {
+    return result("unknown", `구 단위 지역 제한(${sub.join(", ")}). 본점 소재 구를 확인`);
+  }
+  if (why("unclear").length > 0) {
+    return result("unknown", `시·군 단위 지역 제한(${allowed.join(", ")}). 본점 소재 시·군을 확인`);
+  }
+  return result("fail", `본사 소재지(${where})가 참가 가능 지역(${allowed.join(", ")})에 없음`);
+}
+
 // ---- checks -------------------------------------------------------------------
 
 interface Ctx {
@@ -230,24 +328,8 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
       return unknown(`미등록 업종(${missing.join(", ")}). ${rule.reason}`);
     }
     case "region": {
-      const allowed = rule.allowed === "nationwide" ? [] : rule.allowed.map((a) => regionOf(a) ?? a.trim());
-      if (rule.allowed === "nationwide" || allowed.includes("전국")) return pass("지역 제한 없음(전국)");
-      if (!profile.region) return unknown("본사 소재지가 입력되지 않음");
-      if (allowed.includes(profile.region) || (profile.region === "전남광주" && coversJeonnamGwangju(allowed))) {
-        return pass(`본사 소재지(${profile.region})가 참가 가능 지역에 포함`);
-      }
-      // A finer value (시·군·구, or one former half of 전남광주) is judged by the
-      // 시·도 it lies in: the profile knows only the 시·도, so inside it the
-      // answer is unknown, and outside it the value cannot admit the company.
-      const finer = allowed.filter((a) => !REGIONS.includes(a));
-      const inside = finer.filter((a) => provinceOf(a) === profile.region);
-      if (inside.length > 0) {
-        return unknown(`본사 시·도(${profile.region})의 일부 지역만 참가 가능(${inside.join(", ")}). 본점 소재 시·군·구를 확인`);
-      }
-      if (finer.some((a) => provinceOf(a) === null)) {
-        return unknown(`시·군 단위 지역 제한(${allowed.join(", ")}). 본점 소재 시·군을 확인`);
-      }
-      return fail(`본사 소재지(${profile.region})가 참가 가능 지역(${allowed.join(", ")})에 없음`);
+      if (rule.allowed === "nationwide") return pass("지역 제한 없음(전국)");
+      return checkRegion(rule.allowed, profile, result);
     }
     case "companySize": {
       return rule.allowed.includes(profile.size)

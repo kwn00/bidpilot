@@ -46,6 +46,19 @@ describe("parseProfileInput", () => {
     expect(parseProfileInput({ ...base(), region: "" }).ok).toBe(true);
   });
 
+  it("keeps a 시·군·구 of the chosen 시·도 and rejects one from another", () => {
+    const r = parseProfileInput({ ...base(), region: "경기도", district: " 부천시 " });
+    expect(r.ok && r.profile.region).toBe("경기");
+    expect(r.ok && r.profile.district).toBe("부천시");
+    expect(errorOf({ ...base(), region: "서울", district: "부천시" })).toBe("본점 소재 시·군·구를 확인해 주세요.");
+    expect(errorOf({ ...base(), region: "", district: "부천시" })).toBe("본점 소재 시·군·구를 확인해 주세요.");
+    // Clients from before the field existed send none.
+    const old: Partial<Profile> = base();
+    delete old.district;
+    const legacy = parseProfileInput(old);
+    expect(legacy.ok && legacy.profile.district).toBe("");
+  });
+
   it("fills an empty license name with the code", () => {
     const r = parseProfileInput({ ...base(), licenses: [{ code: "1468", name: "" }] });
     expect(r.ok && r.profile.licenses).toEqual([{ code: "1468", name: "1468" }]);
@@ -107,6 +120,7 @@ describe("parseProfileInput", () => {
       bizNo: "1".repeat(L.bizNo),
       size: "small",
       region: "서울",
+      district: "영등포구",
       licenses: Array.from({ length: L.licenses }, (_, i) => ({ code: `${i}`.padStart(L.licenseCode, "0"), name: s(L.licenseName) })),
       directProduction: Array.from({ length: L.directProduction }, (_, i) => ({
         product: `${s(L.product - 3)}${i}`.padEnd(L.product, "가"),

@@ -259,6 +259,13 @@ describe("profileFromJson", () => {
     ]);
     expect(profileFromJson("x", demo.profile)).toBeNull();
   });
+
+  it("keeps a stored 시·군·구 only when it lies in the stored 시·도", () => {
+    expect(profileFromJson({ region: "경기도", district: "부천시" }, demo.profile)?.district).toBe("부천시");
+    expect(profileFromJson({ region: "서울", district: "부천시" }, demo.profile)?.district).toBe("");
+    // Profiles saved before the field existed have none.
+    expect(profileFromJson({ region: "경기" }, demo.profile)?.district).toBe("");
+  });
 });
 
 describe("parseAttachmentReads (bids.extraction_meta.files)", () => {
