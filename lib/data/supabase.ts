@@ -68,6 +68,12 @@ const toOrd = (row: OrdRow): LatestOrd => ({
   cancelled: /취소/.test(row.notice_kind ?? "") || undefined,
 });
 
+/**
+ * Rows asked for per list request. Supabase's API "Max rows" (1,000 by
+ * default) caps every response whatever range is asked for, so listBids()
+ * reads LIST_LIMIT rows in pages of this size.
+ */
+const LIST_PAGE = 1000;
 /** The pre-0004 list query fetches extra rows: superseded 차수 and cancelled notices are dropped after. */
 const LEGACY_LIST_FETCH = LIST_LIMIT * 2;
 /**
@@ -212,23 +218,40 @@ export async function createSupabaseSource(): Promise<DataSource | null> {
       // that a later 면허 read shows is not SW, and sets is_sw = false on it.
       // (getBid and getWatchedBids do not filter, so a saved or linked notice still opens.)
       // The exact count (sent in Content-Range, which Max rows does not cap)
-      // tells whether the list was cut, by LIST_LIMIT or by Max rows.
-      const { data, error, count } = await supabase
-        .from("bids_current")
-        .select(LIST_COLUMNS, { count: "exact" })
-        .eq("is_sw", true)
-        .gte("close_at", now.toISOString())
-        .eq("cancelled", false)
-        .order("close_at", { ascending: true })
-        .order("id", { ascending: true })
-        .range(0, LIST_LIMIT - 1);
-      if (error) {
-        if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
-        logMissingCurrentView(error);
-        return legacyListBids(now);
+      // tells whether the list was cut by LIST_LIMIT.
+      // Supabase's Max rows (1,000 by default) caps each response, so the
+      // list is read in pages of LIST_PAGE, each starting where the rows
+      // received so far end, until LIST_LIMIT rows or every matching row is in.
+      const rows: Pick<BidRow, ListColumns>[] = [];
+      let total: number | null = null;
+      while (rows.length < LIST_LIMIT) {
+        const from = rows.length;
+        const to = Math.min(from + LIST_PAGE, LIST_LIMIT) - 1;
+        const { data, error, count } = await supabase
+          .from("bids_current")
+          .select(LIST_COLUMNS, { count: from === 0 ? "exact" : undefined })
+          .eq("is_sw", true)
+          .gte("close_at", now.toISOString())
+          .eq("cancelled", false)
+          .order("close_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (error) {
+          if (from > 0) fail("bids_current", error);
+          if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
+          logMissingCurrentView(error);
+          return legacyListBids(now);
+        }
+        if (from === 0) total = count ?? null;
+        rows.push(...data);
+        if (data.length === 0) break;
+        // With a count, read until every matching row is in; without one, a
+        // page shorter than asked for (which Max rows can also cause) ends it.
+        if (total !== null ? rows.length >= total : data.length < to - from + 1) break;
       }
-      const list = openBids(data.map(toListBid), now);
-      return { bids: list.bids, truncated: list.truncated || (count ?? 0) > data.length };
+      const list = openBids(rows.map(toListBid), now);
+      const cut = total !== null ? total > rows.length : rows.length >= LIST_LIMIT;
+      return { bids: list.bids, truncated: list.truncated || cut };
     },
 
     async hasOpenBids() {

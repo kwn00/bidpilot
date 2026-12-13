@@ -69,7 +69,7 @@ export async function saveProfile(profile: Profile): Promise<SaveProfileResult> 
  *
  * No revalidation: the workspace updates optimistically and settles on
  * `watching`, and the layout reads the watchlist fresh whenever it renders.
- * Revalidating would re-render the current page (up to 1,000 notices) on every click.
+ * Revalidating would re-render the current page (up to LIST_LIMIT notices) on every click.
  */
 export async function toggleWatch(bidId: string): Promise<ToggleWatchResult> {
   const auth = await authenticate();

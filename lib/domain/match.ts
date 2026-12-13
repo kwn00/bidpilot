@@ -12,6 +12,7 @@ import type {
   Verdict,
 } from "./types";
 import { formatWon, isoLocal, kstParts } from "./format";
+import { checkDirectProduction } from "./products";
 
 // Deterministic eligibility engine.
 // Every requirement resolves to pass / fail / unknown with a one-line reason.
@@ -150,8 +151,6 @@ export const METHOD_SHORT: { [K in ContractMethod]: string } = {
   other: "기타",
 };
 
-const dotted = (iso: string) => iso.replaceAll("-", ".");
-
 // ---- requirements that the engine adds itself --------------------------------
 
 const ATTACHMENTS_PENDING: Requirement = {
@@ -256,14 +255,8 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
         : fail(`${req.title} 대상이 아님(현재 ${SIZE_LABEL[profile.size]})`);
     }
     case "directProduction": {
-      const cert = profile.directProduction.find((d) => d.product === rule.product);
-      if (!cert) return fail(`직접생산확인 증명서(${rule.product}) 없음`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(cert.validUntil)) return unknown("직접생산확인 유효기간이 입력되지 않음");
-      if (cert.validUntil < ctx.today) return fail(`직접생산확인 유효기간 만료(${dotted(cert.validUntil)})`);
-      if (cert.validUntil < ctx.due) {
-        return unknown(`입찰 마감(${dotted(ctx.due)}) 전에 유효기간 만료(${dotted(cert.validUntil)}). 갱신 여부 확인`);
-      }
-      return pass(`직접생산확인 유효(~${dotted(cert.validUntil)})`);
+      const { status, note } = checkDirectProduction(rule.product, profile.directProduction, ctx);
+      return result(status, note);
     }
     case "record": {
       if (profile.records.length === 0) return unknown("프로필에 수행 실적이 없어 판단할 수 없음");

@@ -48,8 +48,8 @@ export interface DataSource {
   mode: DataMode;
   /**
    * Open notices, one per 공고번호 (its latest 차수): closeAt >= now, cancelled
-   * notices left out, closing soonest first (then by id), at most LIST_LIMIT
-   * (fewer when the Supabase API's Max Rows is set lower), with `truncated`
+   * notices left out, closing soonest first (then by id), at most LIST_LIMIT,
+   * with `truncated`
    * set when more exist. Notices that already closed take no slot: no list
    * shows them (a watched one is read with getWatchedBids()).
    *
@@ -97,17 +97,20 @@ export type ToggleWatchResult = { ok: true; watching: boolean } | { ok: false; e
 export type LoadWatchedResult = { ok: true; items: WatchedBid[] } | { ok: false; error: string };
 
 /**
- * How many open notices listBids() returns at most. Sized from the demo set:
- * a trimmed notice with read attachments serializes to about 1.3 KB of JSON
- * (1.7 KB at most), so 1,000 notices keep the page's data near 1.3 MB.
- * 나라장터 has had roughly 600 to 1,000 open SW notices at a time.
+ * How many open notices listBids() returns at most. 나라장터 had about 1,500
+ * open SW notices at once in December 2026, and the earlier limit of 1,000 left
+ * the ones closing latest (the ones with the most time to prepare) out of the
+ * feed, its counts and the briefing; this leaves room above that.
+ * A trimmed notice with read attachments serializes to about 1.3 KB of JSON
+ * (1.7 KB at most), so 1,500 notices put about 2 MB of data on the page
+ * (3.3 MB at the limit) before compression.
  *
  * Supabase's Data API also caps every response at its "Max rows" setting
- * (1,000 by default). listBids() asks for an exact count alongside the rows,
- * so a list cut by either limit is still reported as `truncated`; raising
- * this above Max rows has no effect until Max rows is raised too.
+ * (1,000 by default), so listBids() reads the list in pages of 1,000 and asks
+ * for an exact count alongside the first one; a list cut by the limit is
+ * reported as `truncated`.
  */
-export const LIST_LIMIT = 1000;
+export const LIST_LIMIT = 2500;
 
 /**
  * How long after closing a row still counts as a candidate: the pre-0004 list

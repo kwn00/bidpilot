@@ -123,7 +123,7 @@ describe("listBid", () => {
     const avg = sizes.reduce((a, b) => a + b, 0) / sizes.length;
     expect(avg).toBeLessThan(1_500);
     expect(Math.max(...sizes)).toBeLessThan(2_000);
-    expect(avg * LIST_LIMIT).toBeLessThan(1_500_000);
+    expect(avg * LIST_LIMIT).toBeLessThan(3_750_000);
   });
 });
 
