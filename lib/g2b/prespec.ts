@@ -23,7 +23,10 @@ export interface NormalizedPrespec {
   bidNos: string[];
 }
 
-/** 대체 사업명 fields some responses use. UNVERIFIED */
+/**
+ * 대체 사업명 fields, kept as a harmless fallback. None of the 848 사전규격 stored in
+ * production had them, and prdctClsfcNoNm was filled on all (spec.ts [L2], 2026-12-13).
+ */
 const TITLE_FALLBACKS = ["bsnsNm", "prdctNm"];
 
 function specUrls(item: G2bItem): Attachment[] {

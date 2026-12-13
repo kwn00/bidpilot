@@ -2,7 +2,7 @@
 //
 // The API itself cannot be called from the environment this was written in, so
 // every fact below cites where it came from: the official data.go.kr pages [O1][O2],
-// the first live run [L1], or secondary sources. Anything marked `// UNVERIFIED`
+// the first live run [L1], stored production responses [L2], or secondary sources. Anything marked `// UNVERIFIED`
 // has no official or live source yet: check it against a live response
 // (collection_runs.error and the logged resultMsg) or the 활용가이드 docx, then
 // correct it here. Nothing else in lib/g2b hardcodes an endpoint, operation,
@@ -14,8 +14,13 @@
 // list fields, all present on live notices: sucsfbidLwltRate, asignBdgtAmt, ntceKindNm
 // (등록공고 / 변경공고 / 재공고 / 취소공고), chgDt, srvceDivNm, infoBizYn, bfSpecRgstNo,
 // bidNtceDtlUrl, pubPrcrmntLrgClsfcNm / pubPrcrmntMidClsfcNm. bidClseDt is empty on 직찰
-// notices (36 of 314); normalize.ts then uses opengDt. Items still marked UNVERIFIED below
-// were not exercised by that run.
+// notices (36 of 314); normalize.ts then uses opengDt.
+//
+// Confirmed from the raw responses stored in the production database [L2] (read-only
+// query, 2026-12-13: 2,732 notices, 4,004 면허제한 rows, 848 사전규격): sucsfbidMthdNm,
+// chgNtceRsn and bidNtceUrl on list items; the lcnsLmtNm and permsnIndstrytyList formats;
+// bidNtceNoList and specDocFileUrl1..5 / swBizObjYn on 사전규격. Items still marked
+// UNVERIFIED below were not settled by any of these.
 //
 // Sources
 // [S1] npm @opendata-kr/narajangteo-bid-mcp@0.6.0 (published 2026-07-14),
@@ -52,6 +57,8 @@
 //      read 2026-12-13: 조달청_나라장터 사전규격정보서비스, basePath
 //      /1230000/ao/HrcspSsstndrdInfoService (no 02), dateModified 2026-08-10.
 // [L1] The first live run (2026-12-01), see the paragraph above.
+// [L2] Raw responses stored by the production collector (bids.raw, prespecs.raw),
+//      read with read-only SQL on 2026-12-13. Counts are of that day's rows.
 // [S7] Web search 2026-12-13, developer repos and PRs (JinhyeokKo/bid-mcp README,
 //      kakao-harris-lee/bid-vector-v2 PR 130, hyukcap-rgb/brobro PR 1): the
 //      attachment operation getBidPblancListInfoAtchFileInfo02 needs bsnsDivCd
@@ -220,7 +227,7 @@ export const BID_FIELDS = {
   agency: "ntceInsttNm", // [S1] 공고기관
   demandAgency: "dminsttNm", // [S1] 수요기관
   contractMethod: "cntrctCnclsMthdNm", // [S1] 계약체결방법
-  awardMethod: "sucsfbidMthdNm", // [M][T] 낙찰방법 UNVERIFIED
+  awardMethod: "sucsfbidMthdNm", // [M][T][L2] 낙찰방법, "계약방법-낙찰방법", on every notice
   estPrice: "presmptPrce", // [S1] 추정가격
   budget: "asignBdgtAmt", // [M][T][L1] 배정예산
   lowerRate: "sucsfbidLwltRate", // [M][T][L1] 낙찰하한율
@@ -229,12 +236,17 @@ export const BID_FIELDS = {
   openAt: "opengDt", // [S1] 개찰일시
   noticeKind: "ntceKindNm", // [M][T][L1] 등록공고 / 변경공고 / 재공고 / 취소공고
   changedAt: "chgDt", // [M][T][L1] 변경일시
-  changeReason: "chgNtceRsn", // [M][T] 변경공고사유 UNVERIFIED
+  changeReason: "chgNtceRsn", // [M][T][L2] 변경공고사유; key on every notice, filled on 변경공고
   detailUrl: "bidNtceDtlUrl", // [S1][L1]
-  noticeUrl: "bidNtceUrl", // [M] fallback; bidNtceDtlUrl is always there [L1]. UNVERIFIED
+  noticeUrl: "bidNtceUrl", // [M][L2] fallback, filled on every notice; bidNtceDtlUrl is always there [L1]
   workType: "srvceDivNm", // [M][L1] 용역구분명 (일반용역/기술용역)
   infoBiz: "infoBizYn", // [M][T][L1] 정보화사업여부
-  swBiz: "swBizObjYn", // [S3] on 사전규격; assumed to exist on some notices too. UNVERIFIED
+  /**
+   * [S3] on 사전규격 only: not on any of 2,732 stored notices [L2]. Kept as a harmless
+   * fallback; on notices the SW filter relies on infoBizYn, 업종 1468, the
+   * 공공조달분류 and the title.
+   */
+  swBiz: "swBizObjYn",
   prespecNo: "bfSpecRgstNo", // [M] 사전규격등록번호; present on live notices (first run 2026-12-01)
   /**
    * 공공조달분류 대분류 / 중분류, e.g. "ICT 서비스" / "운영 및 유지관리". Seen on every live
@@ -260,11 +272,18 @@ export const BID_FIELDS = {
 export const LICENSE_FIELDS = {
   no: "bidNtceNo", // [S1]
   ord: "bidNtceOrd", // [S1]
-  /** e.g. "소프트웨어사업자(컴퓨터관련서비스사업)/1468" — name and 4-digit 업종코드. Format UNVERIFIED [M] */
+  /** e.g. "소프트웨어사업자(컴퓨터관련서비스사업)/1468" — name and 4-digit 업종코드 [M][L2]: every stored row matches "name/NNNN". */
   name: "lcnsLmtNm", // [S1]
-  /** 허용업종목록: other 업종 also accepted, same "name/code" items. Format UNVERIFIED */
+  /**
+   * 허용업종목록: other 업종 also accepted. "[name/code],[name/code]" [L2], filled on few
+   * rows (63 of 4,004); usually "". licenseCodes() picks out the 4-digit codes.
+   */
   permitted: "permsnIndstrytyList", // [S1]
-  /** 제한그룹번호: rows in different groups are alternatives (OR). UNVERIFIED [M] */
+  /**
+   * 제한그룹번호 (1–7 and 19 seen [L2]): rows in different groups are alternatives (OR).
+   * Meaning UNVERIFIED [M]: consistent with [L2] (e.g. 1468, 1469 and 1426 each in their
+   * own group on one notice, while 0036 and 1468 share a group), but no official source.
+   */
   group: "lmtGrpNo",
 } as const;
 
@@ -276,7 +295,11 @@ export const REGION_FIELDS = {
   name: "prtcptPsblRgnNm", // [S1]
 } as const;
 
-/** 첨부파일 정보 row fields (v1.3). Candidates in order; all UNVERIFIED [S1][S5]. */
+/**
+ * 첨부파일 정보 row fields (v1.3). Candidates in order; all UNVERIFIED [S1][S5]. As of
+ * 2026-12-13 the attachment lookup had not stored a single file [L2] (bsnsDivCd was only
+ * sent from then on), so no live row has been seen yet.
+ */
 export const ATTACHMENT_FIELDS = {
   no: "bidNtceNo",
   ord: "bidNtceOrd",
@@ -296,10 +319,10 @@ export const PRESPEC_FIELDS = {
   receivedAt: "rcptDt",
   changedAt: "chgDt",
   opinionCloseAt: "opninRgstClseDt",
-  /** 관련 입찰공고번호 목록, comma separated. Format UNVERIFIED */
+  /** 관련 입찰공고번호 목록, comma separated without 차수 [L2]; usually "" (39 of 848 filled). */
   bidNoList: "bidNtceNoList",
   swBiz: "swBizObjYn",
-  /** specDocFileUrl1..5 [M]. UNVERIFIED */
+  /** specDocFileUrl1..5 [M][L2]; swBizObjYn is Y/N on every stored 사전규격 [L2]. */
   specDocUrlPrefix: "specDocFileUrl",
   specDocCount: 5,
 } as const;
