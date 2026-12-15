@@ -217,4 +217,6 @@ select requirements_status, count(*) from public.bids group by 1;
 
 - [`docs/AUTH.md`](AUTH.md) 2장: 자체 SMTP와 발송 한도.
 - [`docs/AUTH.md`](AUTH.md) 3장: 초대한 사람만 쓰게 하려면 `BIDPILOT_SIGNUPS=closed`.
+- GitHub에서 `main` 브랜치 보호를 켭니다(Settings → Branches → Add rule, 또는 Rulesets). `main`이 Vercel 프로덕션 브랜치라 `main`에 들어간 커밋은 곧 운영에 배포됩니다. 권장: 풀 리퀘스트로만 병합, 상태 검사 `typecheck · test · build` 통과 필수, 강제 푸시·삭제 금지.
+- 콘텐츠 보안 정책(CSP)이 막은 것이 있으면 브라우저 개발자 도구 콘솔에 `Content-Security-Policy` 오류로 나옵니다. 새 외부 스크립트나 출처를 쓰기 시작했다면 `lib/security/csp.ts`에 추가합니다.
 - Vercel Hobby 플랜은 함수 실행량 한도가 작고 일정이 최대 15분 늦게 시작합니다. 첨부 추출이 하루 종일 돌기 때문에, 파일럿 고객을 받기 전에는 Pro 플랜을 권합니다.

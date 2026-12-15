@@ -17,9 +17,24 @@ function hasAuthCookie(request: NextRequest): boolean {
   return request.cookies.getAll().some((c) => c.name.startsWith("sb-"));
 }
 
-export async function updateSession(request: NextRequest): Promise<NextResponse> {
+/**
+ * `extraRequestHeaders` are added to the request this render sees (proxy.ts
+ * passes the Content-Security-Policy so Next.js can read its nonce). They are
+ * not sent to the browser.
+ */
+export async function updateSession(
+  request: NextRequest,
+  extraRequestHeaders: Record<string, string> = {},
+): Promise<NextResponse> {
+  // Read request.headers on every call: setAll below changes the cookies first.
+  const next = () => {
+    const headers = new Headers(request.headers);
+    for (const [key, value] of Object.entries(extraRequestHeaders)) headers.set(key, value);
+    return NextResponse.next({ request: { headers } });
+  };
+
   const env = publicSupabaseEnv();
-  if (!env) return NextResponse.next({ request });
+  if (!env) return next();
 
   // When a link's redirect URL is not on the project's allow list, Supabase
   // falls back to the Site URL, so the code arrives at "/?code=...". Hand it
@@ -32,9 +47,9 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   }
 
   // A visitor who never signed in: nothing to refresh.
-  if (!hasAuthCookie(request)) return NextResponse.next({ request });
+  if (!hasAuthCookie(request)) return next();
 
-  let response = NextResponse.next({ request });
+  let response = next();
   try {
     const supabase = createServerClient<AppDatabase>(env.url, env.key, {
       cookies: {
@@ -43,7 +58,7 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
         },
         setAll(cookiesToSet, headers) {
           for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
-          response = NextResponse.next({ request });
+          response = next();
           for (const { name, value, options } of cookiesToSet) response.cookies.set(name, value, options);
           // Cache-Control: private, no-store (and friends): a response that
           // carries a session cookie must never be cached and served to someone else.

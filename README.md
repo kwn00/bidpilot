@@ -65,7 +65,7 @@ npm run dev
 | 경로 | 내용 |
 | --- | --- |
 | `app/` | 페이지(오늘 공고, 공고 상세, 사전규격, 관심 공고, 회사 프로필), 로그인(`login/`, `auth/`), 정기 작업(`api/jobs/`)과 Claude 초안(`api/ai/`) 라우트 |
-| `proxy.ts` | 로그인 세션 갱신(Next.js 16 proxy). 리디렉션은 하지 않음 |
+| `proxy.ts` | 요청마다 새 nonce로 콘텐츠 보안 정책(CSP)을 붙이고 로그인 세션 갱신(Next.js 16 proxy). 리디렉션은 하지 않음 |
 | `components/` | 화면 컴포넌트(앱 셸, 카드, 차트, 가격 도구, 품의서, 초안 패널, 작업 공간 상태) |
 | `lib/domain/` | 판정 엔진(`match.ts`), 가격 계산(`pricing.ts`), 포맷과 한국 시간 날짜(`format.ts`), 도메인 타입. 입출력 없는 순수 코드 |
 | `lib/demo/` | 가상 데모 공고·사전규격·회사 프로필. 날짜는 오늘 기준 영업일로 계산 |
@@ -75,10 +75,20 @@ npm run dev
 | `lib/g2b/` | 나라장터 OpenAPI 클라이언트와 수집기. API 주소와 필드 이름은 모두 `spec.ts`에 있음 |
 | `lib/extract/` | 첨부 문서(PDF, HWPX, HWP) 내려받기·읽기와 자격요건 추출 |
 | `lib/ai/` | Claude 초안·품의서 라우트의 공통 처리, 프롬프트, 사용자별 하루 한도 |
+| `lib/security/` | 콘텐츠 보안 정책(`csp.ts`): 어떤 출처를 왜 허용하는지 주석에 있음 |
 | `lib/jobs/` | 정기 작업 라우트 공통 래퍼(`CRON_SECRET` 확인, 일정 이름 확인, 중복 실행 방지, `handleSchedule`) |
 | `supabase/migrations/` | Postgres 스키마와 행 수준 보안 정책 |
+| `.github/workflows/ci.yml` | 풀 리퀘스트와 `main` 푸시마다 typecheck·테스트·빌드, `npm audit`(high 이상) |
 | `docs/` | 실데이터 전환 설정(`SETUP.md`), 로그인 설정(`AUTH.md`), 아키텍처(`ARCHITECTURE.md`) |
 | `prototype/` | 이전 Vite 프로토타입(claude.ai 아티팩트). 디자인과 문구의 기준 |
+
+## 보안
+
+- **응답 헤더**: 모든 응답에 `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`(`next.config.ts`). HSTS는 Vercel이 붙입니다.
+- **콘텐츠 보안 정책(CSP)**: 페이지마다 `proxy.ts`가 새 nonce를 만들어 붙입니다(`lib/security/csp.ts`). 스크립트는 이 사이트에서 온 것과 nonce가 맞는 것만 실행되고, 다른 사이트의 프레임·폼 전송·`<object>`는 막습니다. 브라우저는 이 앱(`/api/ai/*`, 서버 액션, `/_vercel/*` 분석)만 호출하고 Supabase와 Claude API는 서버에서만 부릅니다. 웹 폰트(Google Fonts), 개발 서버, 미리보기 배포의 Vercel 툴바는 따로 허용합니다. 외부 스크립트나 출처를 새로 쓰면 `csp.ts`에 추가하고 테스트를 고칩니다.
+- **CI**: 풀 리퀘스트마다 GitHub Actions가 typecheck·테스트·빌드와 `npm audit --audit-level=high`를 돌립니다. 비밀값이 필요 없습니다(데모 모드로 빌드).
+- **의존성**: `@vercel/schedules` → `@vercel/oidc` → `@vercel/cli-config`가 취약한 `zod` 4.1.11을 고정해서, `package.json`의 `overrides`로 4.6.6 이상을 씁니다. `@vercel/oidc`가 고쳐진 버전을 내면 지웁니다.
+- 저장소가 공개입니다. 키·실제 고객이나 회사 정보·내부 메모는 커밋, PR, 이슈에 넣지 않습니다.
 
 ## 프로토타입 아티팩트 빌드
 
