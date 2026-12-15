@@ -2,8 +2,8 @@ import type { NextConfig } from "next";
 
 // Security headers on every response. Vercel already sends
 // Strict-Transport-Security on its domains, so it is not repeated here.
-// A Content-Security-Policy is not set yet: Next.js inline scripts need a
-// per-request nonce (proxy.ts), which is a separate change.
+// The Content-Security-Policy is not here: it needs a fresh nonce on every
+// request, so proxy.ts sets it (lib/security/csp.ts).
 export const SECURITY_HEADERS = [
   // No other site may show these pages in a frame (clickjacking on /login, /company).
   { key: "X-Frame-Options", value: "DENY" },
