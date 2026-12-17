@@ -11,16 +11,28 @@
 //   document, then every passage around an eligibility heading or keyword,
 //   then fills what is left with the text after the start. Omitted parts are
 //   shown as 〔중략〕.
-// `missed` tells whether a passage with an eligibility heading or keyword (not
-// a weaker hint) had to be left
-// out: only then does the extraction add the "문서 일부만 분석" manual item
-// (merge.ts), so the verdict stays 확인필요.
+// Passages are kept in this order: eligibility headings, then the clauses most
+// often lost to the verdict (직접생산, 실적 terms such as "최근 3년", "단일
+// 계약", an amount next to 실적), then the other keywords, then weaker hints.
+// `missed` tells whether a 참가자격 heading or one of those priority clauses had
+// to be left out: only then does the extraction add the "문서 일부만 분석"
+// manual item (merge.ts), so the verdict stays 확인필요. Ordinary keywords are
+// everywhere in a long 제안요청서 (평가표, 인력 요건), so leaving one out does
+// not count.
 
 /** Shown in place of the text an excerpt leaves out. */
 export const OMISSION_MARK = "〔중략〕";
 
 /** An eligibility clause heading: the passage after it is kept at length. */
 const HEADING_RE = /입찰\s*참가\s*자격|참가\s*자격|자격\s*요건|참여\s*자격|공동\s*수급|공동\s*계약/g;
+/** The 참가자격 headings whose omission counts as missed (공동수급 alone does not). */
+const SECTION_RE = /입찰\s*참가\s*자격|참가\s*자격|참여\s*자격|자격\s*요건/g;
+/**
+ * Clauses kept before the other keywords, with more context around them. On
+ * stored extractions, the quotes behind 92% of 실적 items and 87% of 직접생산
+ * items match one of these.
+ */
+const PRIORITY_RE = /직접\s*생산|최근\s*\d+\s*년|단일\s*(?:계약|건)|실적[^\n]{0,80}?\d\s*(?:억|천만|백만|만)?\s*원/g;
 /**
  * Words that appear in eligibility conditions. Broad on purpose: missing one
  * costs more than sending one more passage. On stored extractions of notices
@@ -46,6 +58,9 @@ const HEADING_AFTER = 3_000;
 const HEADING_BEFORE = 200;
 const KEYWORD_BEFORE = 300;
 const KEYWORD_AFTER = 600;
+/** Characters kept before / after a priority clause: enough to keep the list it sits in (항목 제목, 앞 조건). */
+const PRIORITY_BEFORE = 800;
+const PRIORITY_AFTER = 800;
 /** Share of a document's allotment always given to its start (title, 사업 개요, often the 참가자격 of a 공고문). */
 const HEAD_SHARE = 0.25;
 /** A range boundary moves to a line break this close, so passages start and end on whole lines. */
@@ -132,15 +147,19 @@ export function excerpt(text: string, max: number): Excerpt {
   if (size(ranges) > max) ranges = [[0, Math.floor(max * HEAD_SHARE)]];
 
   const windows: Range[] = [];
+  /** Passages that count as missed when left out (see the top of this file). */
   const hits: Range[] = [];
   for (const m of text.matchAll(HEADING_RE)) {
     windows.push([snapStart(text, m.index - HEADING_BEFORE), snapEnd(text, m.index + HEADING_AFTER)]);
+  }
+  for (const m of text.matchAll(SECTION_RE)) hits.push([m.index, m.index + m[0].length]);
+  const headings = windows.length;
+  for (const m of text.matchAll(PRIORITY_RE)) {
+    windows.push([snapStart(text, m.index - PRIORITY_BEFORE), snapEnd(text, m.index + m[0].length + PRIORITY_AFTER)]);
     hits.push([m.index, m.index + m[0].length]);
   }
-  const headings = windows.length;
   for (const m of text.matchAll(KEYWORD_RE)) {
     windows.push([snapStart(text, m.index - KEYWORD_BEFORE), snapEnd(text, m.index + m[0].length + KEYWORD_AFTER)]);
-    hits.push([m.index, m.index + m[0].length]);
   }
   for (const m of text.matchAll(HINT_RE)) windows.push([snapStart(text, m.index - KEYWORD_BEFORE), snapEnd(text, m.index + m[0].length + KEYWORD_AFTER)]);
 
