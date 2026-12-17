@@ -384,7 +384,11 @@ describe("region by 본사 시·군·구", () => {
 
 describe("records (수행 실적)", () => {
   const recordBid = (withinYears: number, minAmount = 100_000_000) =>
-    liveBid({ requirements: [req("record", { type: "record", keywords: ["유지관리"], minAmount, withinYears })] });
+    liveBid({
+      requirements: [
+        req("record", { type: "record", keywords: ["유지관리"], minAmount, withinYears }, "정보시스템 유지관리 수행 실적"),
+      ],
+    });
   const single = (year: number, amount = 150_000_000): Profile => ({
     ...profile,
     records: [{ id: "r", title: "가람시 유지관리", agency: "가람시청", amount, year, keywords: ["유지관리"] }],

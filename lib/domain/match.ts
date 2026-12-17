@@ -11,9 +11,10 @@ import type {
   Requirement,
   Verdict,
 } from "./types";
-import { formatWon, isoLocal, kstParts } from "./format";
+import { isoLocal, kstParts } from "./format";
 import { manualKind } from "./paperwork";
 import { checkDirectProduction } from "./products";
+import { checkRecords } from "./records";
 import { FORMER_GWANGJU, cleanDistrict, isDistrictOf, regionsWithDistrict } from "./districts";
 
 // Deterministic eligibility engine.
@@ -342,31 +343,8 @@ function checkRequirement(req: Requirement, profile: Profile, ctx: Ctx): CheckRe
       return result(status, note);
     }
     case "record": {
-      if (profile.records.length === 0) return unknown("프로필에 수행 실적이 없어 판단할 수 없음");
-      const kw = new Set(rule.keywords.map((k) => k.toLowerCase()));
-      const matching = profile.records.filter(
-        (r) => ctx.year - r.year <= rule.withinYears && r.keywords.some((k) => kw.has(k.toLowerCase())),
-      );
-      type Rec = (typeof matching)[number];
-      const largest = (list: Rec[]) =>
-        list.reduce<Rec | undefined>((m, r) => (!m || r.amount > m.amount ? r : m), undefined);
-      const qualifying = matching.filter((r) => r.amount >= rule.minAmount);
-      // A record completed exactly `withinYears` ago may or may not count:
-      // the profile stores only the year, so that case stays unknown.
-      const inside = largest(qualifying.filter((r) => ctx.year - r.year < rule.withinYears));
-      if (inside) {
-        const basis = rule.minAmount > 0 ? `기준(${formatWon(rule.minAmount)}) 이상` : "기준 충족";
-        return pass(`'${inside.title}'(${formatWon(inside.amount)}) 실적이 ${basis}`);
-      }
-      const edge = largest(qualifying);
-      if (edge) return unknown(`'${edge.title}'(${edge.year}년) 실적이 기간 경계에 있음. 완료 월 확인`);
-      const top = largest(matching);
-      if (top) {
-        return unknown(
-          `유사 실적(최대 ${formatWon(top.amount)})이 기준(${formatWon(rule.minAmount)})에 못 미침. 합산 인정 여부를 공고문에서 확인`,
-        );
-      }
-      return unknown(`최근 ${rule.withinYears}년 유사 실적을 찾지 못함. 실적 인정 범위를 공고문에서 확인`);
+      const { status, note } = checkRecords(rule, req.source.quote, profile.records, ctx.year);
+      return result(status, note);
     }
     case "credit": {
       const have = CREDIT_ORDER.indexOf(profile.creditGrade);
