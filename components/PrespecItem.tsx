@@ -1,14 +1,29 @@
 import Link from "next/link";
 import { ArrowRight, Clock3, FileText } from "lucide-react";
 import type { Prespec } from "@/lib/domain/types";
+import type { PrespecFit } from "@/lib/domain/prespec";
 import { daysUntil, formatWon, shortDate } from "@/lib/domain/format";
 import { safeHref } from "./labels";
 
 // A pre-spec (사전규격). No state, so it renders on the server (사전규격 page)
 // and inside the client feed rail alike.
 
-/** `now`: the server render's clock (ISO), so the server HTML and hydration agree at the deadline. */
-export function PrespecItem({ p, now, compact }: { p: Prespec; now: string; compact?: boolean }) {
+/** Why a pre-spec fits the company, as short tags. Empty when nothing matches. */
+export function fitTags(fit: PrespecFit | undefined): string[] {
+  if (!fit) return [];
+  const out: string[] = [];
+  if (fit.hits.length > 0) out.push(`관심 키워드 ${fit.hits.slice(0, 3).join(", ")}`);
+  if (fit.sameAgency) out.push("수행 이력 있는 기관");
+  if (fit.inRange) out.push("희망 금액대");
+  return out;
+}
+
+/**
+ * `now`: the server render's clock (ISO), so the server HTML and hydration agree at the deadline.
+ * `fit`: the company match (lib/domain/prespec.ts), shown as tags when given.
+ */
+export function PrespecItem({ p, now, compact, fit }: { p: Prespec; now: string; compact?: boolean; fit?: PrespecFit }) {
+  const tags = fitTags(fit);
   const converted = p.linkedBidIds.length > 0;
   const at = new Date(now);
   const closed = Date.parse(p.opinionCloseAt) < at.getTime();
@@ -36,6 +51,16 @@ export function PrespecItem({ p, now, compact }: { p: Prespec; now: string; comp
         {p.agency}
         {!converted && p.expectedNoticeAt && <> · 공고 예상 {shortDate(p.expectedNoticeAt)}</>}
       </p>
+      {tags.length > 0 && (
+        <p className="prespec__fit">
+          <span className="sr-only">우리 회사와 맞는 점: </span>
+          {tags.map((t) => (
+            <span key={t} className="tag tag--fit">
+              {t}
+            </span>
+          ))}
+        </p>
+      )}
       {!compact && (
         <>
           {p.highlights.length > 0 && (

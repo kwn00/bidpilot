@@ -13,6 +13,7 @@ import { CompanyForm, formStart } from "./CompanyForm";
 import { LoadFailed } from "./LoadFailed";
 import { WatchlistView } from "./WatchlistView";
 import { PrespecItem } from "./PrespecItem";
+import { PrespecsView } from "./PrespecsView";
 import { DDay } from "./primitives";
 import type { WatchedBid } from "@/lib/data/source";
 import { memoBidLine, memoMarkdown, memoOpinion, memoSchedule, templateDraft } from "./drafts";
@@ -760,5 +761,27 @@ describe("normalizing stored workspace data", () => {
     expect(normalizeProfile("nope", profile)).toBeNull();
     expect(normalizeWatchlist(["b01", 2, "b01"])).toEqual(["b01"]);
     expect(normalizeWatchlist({})).toBeNull();
+  });
+});
+
+describe("사전규격 검색·필터·회사 대조", () => {
+  it("의견 접수 중인 사전규격을 단계별 건수와 회사와 맞는 점과 함께 보여 준다", () => {
+    const all = getDemoData(NOW).prespecs;
+    const html = text(renderToString(wrap(<PrespecsView prespecs={all} now={NOW.toISOString()} />)));
+    expect(html).toContain("사업명, 기관, 등록번호로 찾기");
+    expect(html).toContain("의견 접수 중");
+    expect(html).toContain("본공고 전환");
+    expect(html).toContain("한빛도 도민참여 플랫폼 유지관리");
+    // 본공고로 전환된 것은 기본 단계(의견 접수 중)에 나오지 않는다.
+    expect(html).not.toContain("솔빛교육청 학사행정시스템");
+    expect(html).toMatch(/관심 키워드 유지관리/);
+    expect(html).toContain("희망 금액대");
+  });
+
+  it("조기경보 칸에도 회사와 맞는 점을 표시한다", () => {
+    const open = getDemoData(NOW).prespecs.filter((p) => p.linkedBidIds.length === 0);
+    const html = text(renderToString(wrap(<TodayView bids={[]} prespecs={open} now={NOW.toISOString()} />)));
+    expect(html).toContain("사전규격 조기경보");
+    expect(html).toMatch(/tag--fit/);
   });
 });

@@ -9,6 +9,7 @@ import { dayOfMonth, longToday, sameKstDay, shortDate, weekdayName } from "@/lib
 import { DEADLINE_BUSINESS_DAYS, closesOn, countPostedSince, deadlineDays, newNoticesSince } from "@/lib/domain/brief";
 import { BidCard } from "./BidCard";
 import { PrespecItem } from "./PrespecItem";
+import { railPrespecs } from "@/lib/domain/prespec";
 import { SegmentedControl, useSettled } from "./controls";
 import { ModeBadge } from "./app-context";
 import { useWorkspace } from "./workspace";
@@ -26,6 +27,8 @@ const PAGE = 30;
 const WEEK_LIST_MAX = 8;
 /** Dots that fit in one day cell of the deadline strip. */
 const WEEK_DOTS_MAX = 3;
+/** Pre-specs in the 조기경보 rail. */
+const RAIL_PRESPECS = 3;
 
 /** Lower-case and drop spaces, so "정보 시스템" finds "정보시스템". */
 const fold = (s: string) => s.toLowerCase().replace(/\s+/g, "");
@@ -37,6 +40,7 @@ export function TodayView({
   truncatedAt,
 }: {
   bids: Bid[];
+  /** Open pre-specs, soonest 의견 마감 first; the rail picks this company's first. */
   prespecs: Prespec[];
   /** The server's clock (ISO), so the server HTML and hydration agree on D-day and 마감. */
   now: string;
@@ -70,6 +74,8 @@ export function TodayView({
   const newCount = useMemo(() => countPostedSince(matches.map((m) => m.bid), newNoticesSince(at)), [matches, at]);
   const methods = useMemo(() => new Set(open.map((b) => b.method)), [open]);
   const watched = useMemo(() => new Set(watchlist), [watchlist]);
+  // Open pre-specs by 의견 마감; this company's first, 제외 키워드 left out.
+  const rail = useMemo(() => railPrespecs(prespecs, profile, RAIL_PRESPECS), [prespecs, profile]);
 
   const q = fold(query.trim());
   const list = useMemo(() => {
@@ -352,11 +358,11 @@ export function TodayView({
               </Link>
             </div>
             <p className="rail__lede">본공고 전에 규격이 공개된 사업입니다. 의견 마감 전에 과업 범위를 확인하세요.</p>
-            {prespecs.length > 0 ? (
+            {rail.length > 0 ? (
               <ul className="rail__list">
-                {prespecs.map((p) => (
+                {rail.map(({ p, fit }) => (
                   <li key={p.id}>
-                    <PrespecItem p={p} now={now} compact />
+                    <PrespecItem p={p} now={now} compact fit={fit} />
                   </li>
                 ))}
               </ul>

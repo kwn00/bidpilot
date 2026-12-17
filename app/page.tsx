@@ -8,7 +8,8 @@ import { LoadFailed } from "@/components/LoadFailed";
 // taking comments. The source was chosen with a one-row probe; when the full
 // list then fails, this page says so instead of switching to demo notices.
 
-const RAIL_PRESPECS = 3;
+/** Open pre-specs handed to the rail, which shows the company's first (TodayView). */
+const RAIL_POOL = 20;
 
 export default async function TodayPage() {
   const ds = await getDataSource();
@@ -28,7 +29,7 @@ export default async function TodayPage() {
   const rail = prespecs
     .filter((p) => p.linkedBidIds.length === 0 && Date.parse(p.opinionCloseAt) >= now.getTime())
     .sort((a, b) => Date.parse(a.opinionCloseAt) - Date.parse(b.opinionCloseAt))
-    .slice(0, RAIL_PRESPECS);
+    .slice(0, RAIL_POOL);
 
   // The callout names how many notices arrived: LIST_LIMIT, or fewer when the
   // Supabase API's Max rows is set lower.
