@@ -826,3 +826,35 @@ describe("준비할 서류와 평가 항목", () => {
     expect(md).not.toContain("- 수행 실적");
   });
 });
+
+describe("SW 분류 근거", () => {
+  const titleOnly = liveBid({ id: "R26BK07000001-000", no: "R26BK07000001", title: "주차관제시스템 구축", swReasons: ["공고명 '시스템 구축'"] });
+  const flagged = liveBid({ id: "R26BK07000002-000", no: "R26BK07000002", title: "정보시스템 유지관리", swReasons: ["정보화사업", "업종 1468"] });
+
+  it("tags a notice counted as SW only by its title and offers to hide those from the feed", () => {
+    const html = text(renderToString(wrap(<TodayView bids={[listBid(titleOnly), listBid(flagged)]} prespecs={[]} now={NOW.toISOString()} />)));
+    noJunk(html);
+    expect(html).toMatch(/공고명으로만 SW로 분류한 공고 숨기기 <span class="num">1건<\/span>/);
+    expect(html.match(/공고명으로만 SW 분류</g)?.length).toBe(1);
+    // Shown by default: both cards are in the feed.
+    expect(html).toContain("주차관제시스템 구축");
+    expect(html).toContain("정보시스템 유지관리");
+  });
+
+  it("offers no filter when no notice is title-only, and tags nothing when the reasons are unknown", () => {
+    const html = text(renderToString(wrap(<TodayView bids={[listBid(flagged), listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} />)));
+    expect(html).not.toContain("숨기기");
+    expect(html).not.toContain("공고명으로만");
+  });
+
+  it("lists the reasons on the detail page", () => {
+    const strong = text(renderToString(wrap(<BidDetail bid={flagged} now={NOW.toISOString()} />)));
+    expect(strong).toContain("SW 분류 근거");
+    expect(strong).toContain("정보화사업 공고, 참가 업종 소프트웨어사업자(1468)");
+    expect(strong).not.toContain("공고명으로만 분류");
+    const weak = text(renderToString(wrap(<BidDetail bid={titleOnly} now={NOW.toISOString()} />)));
+    expect(weak).toContain("공고명 &#x27;시스템 구축&#x27;");
+    expect(weak).toContain("공고명으로만 분류");
+    expect(text(renderToString(wrap(<BidDetail bid={liveBid()} now={NOW.toISOString()} />)))).not.toContain("SW 분류 근거");
+  });
+});

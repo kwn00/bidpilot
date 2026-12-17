@@ -181,6 +181,11 @@ export interface Bid {
   requirements: Requirement[];
   requirementsStatus: RequirementsStatus;
   competition: Competition;
+  /**
+   * Why the collector counted the notice as SW work (bids.raw.swReasons, see
+   * lib/domain/sw-basis.ts). Absent on demo notices and rows stored without it.
+   */
+  swReasons?: string[];
   /** Pre-spec this notice grew out of, if any. */
   prespecId?: string;
 }

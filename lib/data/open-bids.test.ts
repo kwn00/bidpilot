@@ -115,7 +115,11 @@ describe("listBid", () => {
 
   it("leaves unset optional fields out instead of writing undefined", () => {
     const slim = listBid(bid("A", "000"));
-    for (const k of ["demandAgency", "contractMethodName", "amended", "urgent", "cancelled"]) expect(k in slim).toBe(false);
+    for (const k of ["demandAgency", "contractMethodName", "amended", "urgent", "cancelled", "swReasons"]) expect(k in slim).toBe(false);
+  });
+
+  it("keeps the SW reasons, which the feed's 공고명-only filter reads", () => {
+    expect(listBid({ ...bid("A", "000"), swReasons: ["공고명 '정보시스템'"] }).swReasons).toEqual(["공고명 '정보시스템'"]);
   });
 
   it("keeps a trimmed demo notice near 1.3 KB of JSON (LIST_LIMIT is sized from this)", () => {

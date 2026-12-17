@@ -67,6 +67,7 @@ export function listBid(bid: Bid): Bid {
   if (bid.amended) out.amended = { reason: bid.amended.reason, at: bid.amended.at };
   if (bid.urgent) out.urgent = true;
   if (bid.cancelled) out.cancelled = true;
+  if (bid.swReasons) out.swReasons = bid.swReasons;
   return out;
 }
 

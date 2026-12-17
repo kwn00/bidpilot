@@ -67,7 +67,7 @@ npm run dev
 | `app/` | 페이지(오늘 공고, 공고 상세, 사전규격, 관심 공고, 회사 프로필), 로그인(`login/`, `auth/`), 정기 작업(`api/jobs/`)과 Claude 초안(`api/ai/`) 라우트 |
 | `proxy.ts` | 요청마다 새 nonce로 콘텐츠 보안 정책(CSP)을 붙이고 로그인 세션 갱신(Next.js 16 proxy). 리디렉션은 하지 않음 |
 | `components/` | 화면 컴포넌트(앱 셸, 카드, 차트, 가격 도구, 품의서, 초안 패널, 작업 공간 상태) |
-| `lib/domain/` | 판정 엔진(`match.ts`), 가격 계산(`pricing.ts`), 사전규격 검색·회사 대조(`prespec.ts`), 확인필요 항목 중 준비할 서류·평가 항목 구분(`paperwork.ts`), 포맷과 한국 시간 날짜(`format.ts`), 도메인 타입. 입출력 없는 순수 코드 |
+| `lib/domain/` | 판정 엔진(`match.ts`), 가격 계산(`pricing.ts`), 사전규격 검색·회사 대조(`prespec.ts`), 확인필요 항목 중 준비할 서류·평가 항목 구분(`paperwork.ts`), SW 분류 근거(`sw-basis.ts`), 포맷과 한국 시간 날짜(`format.ts`), 도메인 타입. 입출력 없는 순수 코드 |
 | `lib/demo/` | 가상 데모 공고·사전규격·회사 프로필. 날짜는 오늘 기준 영업일로 계산 |
 | `lib/data/` | 화면이 읽는 `DataSource` 인터페이스, 데모/Supabase 구현 선택(`getDataSource`), 서버 액션(프로필 저장, 관심 공고) |
 | `lib/db/` | DB 행 타입과 행 ↔ 도메인 변환(jsonb 검증 포함) |

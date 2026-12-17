@@ -67,6 +67,14 @@ describe("bidFromRow", () => {
     expect(b.cancelled).toBeUndefined();
   });
 
+  it("reads the collector's SW reasons from raw, and leaves them out when there are none", () => {
+    expect(bidFromRow(row({ raw: { swReasons: ["업종 1468", " 공고명 '정보시스템' ", 3, ""] } })).swReasons).toEqual([
+      "업종 1468",
+      "공고명 '정보시스템'",
+    ]);
+    for (const raw of [{}, { swReasons: [] }, { swReasons: null }, [], null]) expect("swReasons" in bidFromRow(row({ raw }))).toBe(false);
+  });
+
   it("treats a zero or missing 추정가격 as unknown and falls back on dates", () => {
     const b = bidFromRow(row({ est_price: 0, open_at: null, posted_at: null, method: "bogus" as never }));
     expect(b.estPrice).toBeNull();
