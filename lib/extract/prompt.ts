@@ -6,7 +6,7 @@
 
 import type { Requirement } from "../domain/types";
 import type { ExtractedDoc } from "./types";
-import { cutAt } from "./text";
+import { allocateChars, excerpt } from "./excerpt";
 
 /**
  * Version of the prompt and output schema, stored as extraction_meta.v. Bump it
@@ -19,9 +19,15 @@ import { cutAt } from "./text";
  */
 export const EXTRACTION_VERSION = 3;
 
-/** Total document characters sent per notice. Longer input is cut and the run records truncated: true. */
-export const MAX_INPUT_CHARS = 150_000;
-const MIN_FRAGMENT_CHARS = 2_000;
+/**
+ * Total document characters sent per notice. Claude Haiku 5.5 charges five
+ * times the base rate for a prompt over 100K input tokens; Korean document
+ * text runs about 1.05–1.15 tokens per character (measured on stored
+ * extractions) and the system prompt and notice facts add about 8K, so
+ * 72,000 characters stays under 100K with room to spare. Longer documents are
+ * excerpted around their eligibility passages (excerpt.ts).
+ */
+export const MAX_INPUT_CHARS = 72_000;
 
 /** Keywords the profile form and the collector use (lib/g2b/normalize.ts KEYWORDS). */
 const KEYWORD_VOCABULARY =
@@ -83,33 +89,30 @@ export interface NoticeFacts {
 
 export interface BuiltMessage {
   text: string;
-  /** True when any document was cut to fit MAX_INPUT_CHARS. */
+  /** True when any document was excerpted to fit MAX_INPUT_CHARS. */
   truncated: boolean;
+  /** True when an excerpt had to leave out a passage with an eligibility keyword (excerpt.ts). */
+  missed: boolean;
   /** Characters sent per document (same order as the input). */
   sent: number[];
 }
 
 const escapeAttr = (s: string) => s.replace(/[<>"&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", '"': "&quot;", "&": "&amp;" })[c] ?? c);
 
-/** The user message: notice facts, then documents (cut to the cap in reading order), then the request. */
+/** The user message: documents (excerpted to the cap, excerpt.ts), then the notice facts, then the request. */
 export function buildUserMessage(facts: NoticeFacts, docs: readonly ExtractedDoc[], cap = MAX_INPUT_CHARS): BuiltMessage {
-  let remaining = cap;
+  const shares = allocateChars(docs.map((d) => d.text.length), cap);
   let truncated = false;
+  let missed = false;
   const sent: number[] = [];
   const parts: string[] = [];
   docs.forEach((d, i) => {
-    // A later document that would only fit as a small fragment is left out rather than sent as noise.
-    const fits = d.text.length <= remaining || i === 0 || remaining >= MIN_FRAGMENT_CHARS;
-    const take = remaining > 0 && fits ? (d.text.length > remaining ? cutAt(d.text, remaining) : d.text) : "";
-    const cut = take.length < d.text.length;
-    // Once a document is cut, the ones after it are not sent at all.
-    remaining = cut ? 0 : remaining - take.length;
-    if (cut) truncated = true;
-    sent.push(take.length);
-    if (!take) return;
-    parts.push(
-      `<document index="${i + 1}" name="${escapeAttr(d.name)}"${cut ? ' truncated="true"' : ""}>\n${take}${cut ? "\n〔이하 길이 제한으로 생략〕" : ""}\n</document>`,
-    );
+    const part = excerpt(d.text, shares[i]);
+    if (part.cut) truncated = true;
+    if (part.missed) missed = true;
+    sent.push(part.cut ? part.text.length : d.text.length);
+    if (!part.text) return;
+    parts.push(`<document index="${i + 1}" name="${escapeAttr(d.name)}"${part.cut ? ' excerpt="true"' : ""}>\n${part.text}\n</document>`);
   });
 
   const notice = {
@@ -132,8 +135,8 @@ export function buildUserMessage(facts: NoticeFacts, docs: readonly ExtractedDoc
     "</notice>",
     "",
     truncated
-      ? "위 공고의 첨부 문서에서 입찰참가자격을 추출해 주세요. 일부 문서는 길이 제한으로 뒷부분이 생략되었습니다."
+      ? "위 공고의 첨부 문서에서 입찰참가자격을 추출해 주세요. excerpt=\"true\"인 문서는 길이 제한으로 참가자격 관련 부분 위주로 발췌했고, 〔중략〕은 생략된 부분입니다. quote는 〔중략〕을 넘어 이어 붙이지 마세요."
       : "위 공고의 첨부 문서에서 입찰참가자격을 추출해 주세요.",
   ].join("\n");
-  return { text, truncated, sent };
+  return { text, truncated, missed, sent };
 }
