@@ -785,3 +785,44 @@ describe("사전규격 검색·필터·회사 대조", () => {
     expect(html).toMatch(/tag--fit/);
   });
 });
+
+describe("준비할 서류와 평가 항목", () => {
+  const manual = (id: string, title: string, reason: string, quote: string) => ({
+    id,
+    title,
+    rule: { type: "manual" as const, reason },
+    source: { kind: "attachment" as const, label: "입찰공고문", quote },
+  });
+  const bid = liveBid({
+    requirementsStatus: "extracted",
+    requirements: [
+      ...liveBid().requirements,
+      manual("doc", "제조사 기술지원확약서", "확약서 발급 가능 여부 확인", "제조사의 기술지원확약서를 계약체결 시 제출"),
+      manual("pledge", "청렴계약이행서약서 제출", "서약서 제출 여부 확인", "청렴계약이행서약서를 제출하여야 입찰에 참가할 수 있음"),
+      manual("aside", "수행 실적", "평가 항목의 실적은 배점 기준이므로 참가자격이 아님.", "최근 3년 유사사업 실적"),
+    ],
+  });
+
+  it("lists documents and pledges under 준비할 서류 and evaluation items apart", () => {
+    const html = text(renderToString(wrap(<BidDetail bid={bid} now={NOW.toISOString()} />)));
+    noJunk(html);
+    const main = html.slice(html.indexOf("판정 근거"), html.indexOf("준비할 서류"));
+    expect(main).toContain("업종(면허) 제한");
+    expect(main).not.toContain("제조사 기술지원확약서");
+    const docs = html.slice(html.indexOf("준비할 서류"), html.indexOf("참가자격이 아닌 항목"));
+    expect(docs).toContain("제조사 기술지원확약서");
+    expect(docs).toContain("확인필요");
+    expect(docs).toContain("청렴계약이행서약서 제출");
+    expect(docs).toContain("제출");
+    expect(html).toContain("참가자격이 아닌 항목 1개");
+    expect(html.slice(html.indexOf("참가자격이 아닌 항목"))).toContain("평가 항목");
+    // The pledge and the evaluation item are not counted in the verdict.
+    expect(html).toContain("2개 항목 · 충족 1 · 확인필요 1 · 미충족 0");
+  });
+
+  it("puts the pledges in the approval memo", () => {
+    const md = memoMarkdown(matchBid(bid, profile, NOW), profile, "검토 의견", "기획-1", NOW);
+    expect(md).toContain("## 제출할 서약·확약서\n- 청렴계약이행서약서 제출");
+    expect(md).not.toContain("- 수행 실적");
+  });
+});

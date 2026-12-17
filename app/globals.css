@@ -545,6 +545,10 @@ h1[tabindex="-1"]:focus,
   background: var(--check-soft);
   color: var(--check);
 }
+.status-icon--paper {
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
 
 .btn {
   display: inline-flex;
@@ -1463,6 +1467,30 @@ h1[tabindex="-1"]:focus,
 }
 .check__status--unknown {
   color: var(--check);
+}
+.check__status--paper {
+  color: var(--ink-3);
+}
+.checks-group {
+  display: grid;
+  gap: 10px;
+  margin-top: 22px;
+}
+.checks-group__title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.checks-group__lede {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
+}
+.checks-group--aside > summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}
+.checks-group--aside:not([open]) {
+  gap: 0;
 }
 .check__note {
   color: var(--ink-2);

@@ -580,3 +580,42 @@ describe("sortMatches", () => {
     }
   });
 });
+
+describe("준비할 서류와 평가 항목", () => {
+  const sw = req("license", { type: "license", anyOf: ["1468"] });
+  const pledge: Requirement = {
+    ...req("m-pledge", { type: "manual", reason: "서약서 제출 여부 확인" }, "청렴계약이행서약서를 제출하여야 입찰에 참가할 수 있음"),
+    title: "청렴계약이행서약서 제출",
+  };
+  const aside: Requirement = {
+    ...req("m-aside", { type: "manual", reason: "평가 항목의 실적은 배점 기준이므로 참가자격이 아님." }, "최근 3년 유사사업 실적"),
+    title: "수행 실적",
+  };
+  const doc: Requirement = {
+    ...req("m-doc", { type: "manual", reason: "확약서 발급 가능 여부 확인" }, "제조사의 기술지원확약서를 계약체결 시 제출"),
+    title: "제조사 기술지원확약서",
+  };
+
+  it("leaves pledges and evaluation items out of the verdict", () => {
+    const m = matchBid(liveBid({ requirements: [sw, pledge, aside] }), profile, NOW);
+    expect(m.verdict).toBe("go");
+    expect(m.checks.map((c) => c.requirement.id)).toEqual(["license"]);
+    expect(m.paperwork.map((r) => r.id)).toEqual(["m-pledge"]);
+    expect(m.asides.map((r) => r.id)).toEqual(["m-aside"]);
+  });
+
+  it("keeps a document to obtain as 확인필요, marked as a document", () => {
+    const m = matchBid(liveBid({ requirements: [sw, doc] }), profile, NOW);
+    expect(m.verdict).toBe("check");
+    expect(check(m, "m-doc")).toMatchObject({ status: "unknown", document: true });
+    expect(check(m, "license").document).toBeUndefined();
+  });
+
+  it("stays 확인필요 when nothing but pledges is left to check", () => {
+    const m = matchBid(liveBid({ requirements: [pledge] }), profile, NOW);
+    expect(m.verdict).toBe("check");
+    expect(m.checks.map((c) => c.requirement.id)).toEqual(["requirements-missing"]);
+    expect(m.paperwork).toHaveLength(1);
+  });
+});
+

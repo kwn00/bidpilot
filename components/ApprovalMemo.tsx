@@ -239,6 +239,19 @@ function MemoBody({
           ))}
         </ul>
 
+        {match.paperwork.length > 0 && (
+          <>
+            <h4 className="memo__h">제출할 서약·확약서</h4>
+            <ul className="memo__checks">
+              {match.paperwork.map((r) => (
+                <li key={r.id}>
+                  <span>{r.title}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
         <h4 className="memo__h">검토 의견</h4>
         <p className="memo__opinion" aria-live="polite" aria-busy={ai.busy}>
           {ai.state === "thinking" ? "Claude가 의견을 쓰고 있어요…" : opinion}

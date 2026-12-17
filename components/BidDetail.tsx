@@ -15,7 +15,7 @@ import {
   Quote,
   Zap,
 } from "lucide-react";
-import type { AttachmentRead, Bid } from "@/lib/domain/types";
+import type { AttachmentRead, Bid, CheckResult, Requirement } from "@/lib/domain/types";
 import { STATUS_LABEL, matchBid } from "@/lib/domain/match";
 import { businessDayNumber, daysUntil, formatWon, fullDateTime, kstDayStart, mean, shortDate, timeOfDay } from "@/lib/domain/format";
 import { DEFAULT_LOWER_RATE, assumedBasePrice } from "@/lib/domain/pricing";
@@ -46,7 +46,9 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
   const [plan, setPlan] = useState<BidPlan>({});
   const at = useMemo(() => new Date(now), [now]);
   const match = useMemo(() => matchBid(bid, profile, at), [bid, profile, at]);
-  const { verdict, checks } = match;
+  const { verdict, checks, paperwork, asides } = match;
+  const eligibility = checks.filter((x) => !x.document);
+  const documents = checks.filter((x) => x.document);
   const watched = isWatched(bid.id);
   // The notice's own origin decides: while live notices are unavailable the
   // pages show demo notices, but a saved live notice can still be opened.
@@ -193,33 +195,39 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
               </p>
             )}
             <ol className="checks">
-              {checks.map((x) => (
-                <li key={x.requirement.id} className={`check check--${x.status}`}>
-                  <StatusIcon status={x.status} decorative />
-                  <div className="check__body">
-                    <p className="check__title">
-                      {x.requirement.title}
-                      <span className={`check__status check__status--${x.status}`}>{STATUS_LABEL[x.status]}</span>
-                    </p>
-                    <p className="check__note">{x.note}</p>
-                    {x.requirement.id.startsWith("x-unread") && unreadFiles.length > 0 ? (
-                      <UnreadFileList files={unreadFiles} />
-                    ) : (
-                      <blockquote className="check__quote">
-                        <Quote aria-hidden="true" size={14} />
-                        <p>{x.requirement.source.quote}</p>
-                        <footer>
-                          <span className={`src src--${x.requirement.source.kind}`}>
-                            {x.requirement.source.kind === "api" ? "공고 데이터" : "첨부 문서"}
-                          </span>
-                          {x.requirement.source.label}
-                        </footer>
-                      </blockquote>
-                    )}
-                  </div>
-                </li>
+              {eligibility.map((x) => (
+                <CheckItem key={x.requirement.id} check={x} unreadFiles={unreadFiles} />
               ))}
             </ol>
+            {(documents.length > 0 || paperwork.length > 0) && (
+              <div className="checks-group">
+                <h3 className="checks-group__title">준비할 서류</h3>
+                <p className="checks-group__lede">
+                  {documents.length > 0
+                    ? "제조사·공급사에서 받아야 하는 서류는 확보할 수 있는지 확인이 필요합니다. 서약서는 제출만 하면 됩니다."
+                    : "모든 업체가 내는 서약·확약서라 판정에는 넣지 않았습니다. 제출만 챙기세요."}
+                </p>
+                <ol className="checks">
+                  {documents.map((x) => (
+                    <CheckItem key={x.requirement.id} check={x} unreadFiles={unreadFiles} />
+                  ))}
+                  {paperwork.map((r) => (
+                    <PaperItem key={r.id} req={r} tag="제출" />
+                  ))}
+                </ol>
+              </div>
+            )}
+            {asides.length > 0 && (
+              <details className="checks-group checks-group--aside">
+                <summary className="checks-group__title">참가자격이 아닌 항목 {asides.length}개</summary>
+                <p className="checks-group__lede">문서 분석에서 평가·배점 항목으로 본 내용이라 판정에는 넣지 않았습니다.</p>
+                <ol className="checks">
+                  {asides.map((r) => (
+                    <PaperItem key={r.id} req={r} tag="평가 항목" />
+                  ))}
+                </ol>
+              </details>
+            )}
           </Section>
 
           <Section title="경쟁 환경" eyebrow="같은 기관의 유사 공고 기준">
@@ -384,6 +392,58 @@ function AttachmentLabel({ name, read }: { name: string; read?: AttachmentRead }
         </span>
       )}
     </span>
+  );
+}
+
+function SourceQuote({ req }: { req: Requirement }) {
+  return (
+    <blockquote className="check__quote">
+      <Quote aria-hidden="true" size={14} />
+      <p>{req.source.quote}</p>
+      <footer>
+        <span className={`src src--${req.source.kind}`}>{req.source.kind === "api" ? "공고 데이터" : "첨부 문서"}</span>
+        {req.source.label}
+      </footer>
+    </blockquote>
+  );
+}
+
+/** One checked requirement: status, why, and the quote it was read from. */
+function CheckItem({ check: x, unreadFiles }: { check: CheckResult; unreadFiles: readonly FileRow[] }) {
+  return (
+    <li className={`check check--${x.status}`}>
+      <StatusIcon status={x.status} decorative />
+      <div className="check__body">
+        <p className="check__title">
+          {x.requirement.title}
+          <span className={`check__status check__status--${x.status}`}>{STATUS_LABEL[x.status]}</span>
+        </p>
+        <p className="check__note">{x.note}</p>
+        {x.requirement.id.startsWith("x-unread") && unreadFiles.length > 0 ? (
+          <UnreadFileList files={unreadFiles} />
+        ) : (
+          <SourceQuote req={x.requirement} />
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** A pledge or an evaluation item: listed with its quote, not checked. */
+function PaperItem({ req, tag }: { req: Requirement; tag: string }) {
+  return (
+    <li className="check check--paper">
+      <span className="status-icon status-icon--paper" aria-hidden="true">
+        <FileText aria-hidden="true" size={14} strokeWidth={2.4} />
+      </span>
+      <div className="check__body">
+        <p className="check__title">
+          {req.title}
+          <span className="check__status check__status--paper">{tag}</span>
+        </p>
+        <SourceQuote req={req} />
+      </div>
+    </li>
   );
 }
 

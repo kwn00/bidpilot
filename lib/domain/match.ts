@@ -12,6 +12,7 @@ import type {
   Verdict,
 } from "./types";
 import { formatWon, isoLocal, kstParts } from "./format";
+import { manualKind } from "./paperwork";
 import { checkDirectProduction } from "./products";
 import { FORMER_GWANGJU, cleanDistrict, isDistrictOf, regionsWithDistrict } from "./districts";
 
@@ -427,14 +428,36 @@ function fitScore(bid: Bid, profile: Profile): { fit: number; reasons: string[] 
   return { fit: Math.max(5, Math.min(99, fit)), reasons };
 }
 
+/**
+ * Pledges and evaluation-only items leave the verdict (paperwork.ts). If that
+ * leaves nothing to check, the notice stays 확인필요 rather than 참여가능.
+ */
+function sortRequirements(list: Requirement[]): { counted: Requirement[]; paperwork: Requirement[]; asides: Requirement[] } {
+  const counted: Requirement[] = [];
+  const paperwork: Requirement[] = [];
+  const asides: Requirement[] = [];
+  for (const r of list) {
+    const kind = manualKind(r);
+    if (kind === "pledge") paperwork.push(r);
+    else if (kind === "notRequirement") asides.push(r);
+    else counted.push(r);
+  }
+  if (counted.length === 0) counted.push(NO_REQUIREMENTS);
+  return { counted, paperwork, asides };
+}
+
 /** Match one notice against the profile. `now` decides "today" (KST) for expiry checks. */
 export function matchBid(bid: Bid, profile: Profile, now: Date = new Date()): MatchResult {
   const ctx: Ctx = { today: isoLocal(now), due: isoLocal(bid.closeAt), year: kstParts(now).year };
   const title = bid.title.toLowerCase();
   const excluded = profile.excludes.find((x) => x.trim() && title.includes(x.trim().toLowerCase()));
-  const checks = effectiveRequirements(bid).map((r) => checkRequirement(r, profile, ctx));
+  const { counted, paperwork, asides } = sortRequirements(effectiveRequirements(bid));
+  const checks = counted.map((r) => {
+    const c = checkRequirement(r, profile, ctx);
+    return manualKind(r) === "document" ? { ...c, document: true } : c;
+  });
   const { fit, reasons } = fitScore(bid, profile);
-  return { bid, verdict: overall(checks), checks, fit, fitReasons: reasons, excludedBy: excluded };
+  return { bid, verdict: overall(checks), checks, fit, fitReasons: reasons, excludedBy: excluded, paperwork, asides };
 }
 
 const VERDICT_ORDER: { [K in Verdict]: number } = { go: 0, check: 1, no: 2 };
