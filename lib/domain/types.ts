@@ -260,6 +260,8 @@ export interface CheckResult {
   status: CheckStatus;
   /** One sentence: why this status. */
   note: string;
+  /** A document to obtain and submit (제조사 기술지원확약서 등), shown under 준비할 서류. */
+  document?: boolean;
 }
 
 export interface MatchResult {
@@ -270,4 +272,8 @@ export interface MatchResult {
   fit: number;
   fitReasons: string[];
   excludedBy?: string;
+  /** Pledges every bidder signs (청렴계약이행서약서, 선정방식 이의 없음 확약): to prepare, not checked. */
+  paperwork: Requirement[];
+  /** Items the reader marked as 평가·배점 items, not 참가자격: shown apart, not checked. */
+  asides: Requirement[];
 }
