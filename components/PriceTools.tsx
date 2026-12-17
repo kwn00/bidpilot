@@ -199,7 +199,7 @@ export function QualificationCalculator({
       </dl>
       {(assumed || bid.lowerRate === undefined) && (
         <p className="tool__note">
-          {assumed && "기초금액은 아직 수집하지 않아 추정가격 × 1.1(부가세 포함)로 가정했습니다. "}
+          {assumed && "나라장터에서 기초금액을 아직 받아 오지 못해 추정가격 × 1.1(부가세 포함)로 가정했습니다. "}
           {bid.lowerRate === undefined && `공고 데이터에 낙찰하한율이 없어 ${rate.toFixed(3)}%로 가정했습니다. `}
           투찰 전에 나라장터 공고에서 기초금액과 낙찰하한율을 확인하세요.
         </p>

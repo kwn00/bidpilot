@@ -30,6 +30,15 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
   const now = () => new Date().toISOString();
   const missing = (table: string) => ({ data: null, error: { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` } });
 
+  function currentBids(): Map<string, Row> {
+    const latest = new Map<string, Row>();
+    for (const r of tables.bids.values()) {
+      const prev = latest.get(String(r.bid_no));
+      if (!prev || String(r.bid_ord) > String(prev.bid_ord)) latest.set(String(r.bid_no), r);
+    }
+    return new Map([...latest.values()].map((r) => [String(r.id), { ...r, cancelled: String(r.notice_kind ?? "").includes("취소") }]));
+  }
+
   /** select("a,b,alias:col->key"): every column, plus aliased JSON paths (PostgREST syntax). */
   function project(row: Row, columns: string | null): Row {
     if (!columns) return row;
@@ -44,7 +53,8 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
   }
 
   function exec(table: string, op: string, payload: unknown, options: { onConflict?: string; ignoreDuplicates?: boolean } | undefined, filters: Filter[], single: boolean, columns: string | null) {
-    const t = tables[table];
+    // bids_current (0004): the latest 차수 of each 공고번호, with `cancelled`.
+    const t = table === "bids_current" ? currentBids() : tables[table];
     if (!t) return missing(table);
     const match = () => [...t.values()].filter((r) => filters.every((f) => f(r)));
     if (op !== "select") writes.push({ table, op, payload });
@@ -108,6 +118,8 @@ function memoryDb(opts: { withoutMigration0004?: boolean } = {}) {
         in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), b),
         gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
         lt: (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b),
+        is: (c: string, v: null) => (filters.push((r) => (r[c] ?? null) === v), b),
+        order: () => b,
         limit: () => b,
         single: () => ((single = true), b),
         then: (resolve: (v: unknown) => void, reject: (e: unknown) => void) => {
@@ -225,6 +237,8 @@ function scriptedApi(script: {
   changed?: G2bItem[];
   license?: G2bItem[];
   region?: G2bItem[];
+  /** 기초금액 rows, answered by 공고번호. */
+  basis?: G2bItem[];
   onCall?: (operation: string, params: QueryParams) => void;
   /** An error to throw for this request, if any. */
   fail?: (operation: string, params: QueryParams) => Error | null;
@@ -246,6 +260,7 @@ function scriptedApi(script: {
         // The range only has rows registered in the last 72 h: none of the stored, older notice.
         return result(div === INQRY_DIV.byNumber ? byNumber(rows, params) : rows.filter((r) => r.bidNtceNo !== OLD_NO));
       }
+      if (operation === OPS.bidBasisAmountServc) return result((script.basis ?? []).filter((r) => r.bidNtceNo === params.bidNtceNo));
       return result([]);
     },
     variantOf: () => "2025",
@@ -670,5 +685,84 @@ describe("runCollect: pruning raw payloads", () => {
     const c = await runCollect({ now: new Date("2026-12-01T03:15:00Z"), client: scriptedApi({ registered: [ITEM_NEGOTIATION] }), db, log: () => {}, includePrespecs: false, force: true });
     expect([b.pruned, c.pruned]).toEqual([3, null]);
     expect(rpcs).toEqual([{ fn: "prune_closed_raw", args: { p_days: 90 } }]);
+  });
+});
+
+describe("runCollect: 기초금액", () => {
+  const stored = (no: string, extra: Row = {}): Row => ({
+    id: `${no}-000`,
+    bid_no: no,
+    bid_ord: "000",
+    title: "정보시스템 유지관리 용역",
+    is_sw: true,
+    method: "qualification",
+    notice_kind: "등록공고",
+    close_at: "2026-12-10T01:00:00.000Z",
+    base_price: null,
+    requirements_status: "extracted",
+    requirements: [],
+    raw: { item: {}, licenseLimit: null, region: null },
+    attachments: [],
+    keywords: [],
+    scope: [],
+    updated_at: "2026-11-25T00:00:00.000Z",
+    ...extra,
+  });
+
+  it("stores the 기초금액 of open 적격심사 SW notices that have none, and leaves updated_at alone", async () => {
+    const { db, tables } = memoryDb();
+    for (const row of [
+      stored("R26BK00000001"),
+      stored("R26BK00000002"), // not published yet
+      stored("R26BK00000003", { method: "negotiation" }),
+      stored("R26BK00000004", { close_at: "2026-11-29T01:00:00.000Z" }), // closed
+      stored("R26BK00000005", { base_price: 123_000_000 }),
+      stored("R26BK00000006", { is_sw: false }),
+    ])
+      tables.bids.set(String(row.id), row);
+    // A 변경 (001) of 0007: only the latest 차수 is asked about, and the 000 row's amount is not taken for it.
+    tables.bids.set("R26BK00000007-000", stored("R26BK00000007"));
+    tables.bids.set("R26BK00000007-001", stored("R26BK00000007", { id: "R26BK00000007-001", bid_ord: "001" }));
+
+    const basis: G2bItem[] = [
+      { bidNtceNo: "R26BK00000001", bidNtceOrd: "000", bssamt: "88000000", rsrvtnPrceRngBgnRate: "-2", rsrvtnPrceRngEndRate: "+2" },
+      { bidNtceNo: "R26BK00000003", bidNtceOrd: "000", bssamt: "50000000" },
+      { bidNtceNo: "R26BK00000007", bidNtceOrd: "000", bssamt: "70000000" },
+      { bidNtceNo: "R26BK00000007", bidNtceOrd: "001", bssamt: "71500000" },
+    ];
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION], basis });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+
+    expect(s.lookups.basePrice).toBe("per-notice");
+    expect(s.basePricesFilled).toBe(2);
+    expect(tables.bids.get("R26BK00000001-000")!.base_price).toBe(88_000_000);
+    expect(tables.bids.get("R26BK00000001-000")!.updated_at).toBe("2026-11-25T00:00:00.000Z");
+    expect(tables.bids.get("R26BK00000002-000")!.base_price).toBeNull();
+    expect(tables.bids.get("R26BK00000003-000")!.base_price).toBeNull();
+    expect(tables.bids.get("R26BK00000005-000")!.base_price).toBe(123_000_000);
+    expect(tables.bids.get("R26BK00000007-001")!.base_price).toBe(71_500_000);
+    expect(tables.bids.get("R26BK00000007-000")!.base_price).toBeNull();
+
+    const asked = api.calls.filter((c) => c.operation === OPS.bidBasisAmountServc);
+    expect(asked.map((c) => c.params.bidNtceNo).sort()).toEqual(["R26BK00000001", "R26BK00000002", "R26BK00000007"]);
+    expect(asked.every((c) => c.params.inqryDiv === INQRY_DIV.byNumber && c.params.bidNtceOrd === undefined)).toBe(true);
+  });
+
+  it("stops asking after a quota error and keeps the notice list", async () => {
+    const { db, tables } = memoryDb();
+    for (let i = 1; i <= 8; i++) {
+      const row = stored(`R26BK0000010${i}`);
+      tables.bids.set(String(row.id), row);
+    }
+    const api = scriptedApi({
+      registered: [ITEM_NEGOTIATION],
+      fail: (operation) => (operation === OPS.bidBasisAmountServc ? new G2bQuotaError("22") : null),
+    });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(s.status).toBe("ok");
+    expect(s.lookups.basePrice).toBe("failed");
+    expect(s.basePricesFilled).toBe(0);
+    // At most one request per worker before the stop is seen.
+    expect(api.calls.filter((c) => c.operation === OPS.bidBasisAmountServc).length).toBeLessThanOrEqual(4);
   });
 });
