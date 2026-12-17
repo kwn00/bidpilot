@@ -60,6 +60,12 @@ export type ExtractionMetaRecord = Omit<ExtractionMeta, "files"> & {
   upgrade_tries?: number;
   /** After a transient re-extraction failure: ISO time before which the job does not try again. */
   upgrade_retry_at?: string;
+  /**
+   * True when the documents were excerpted to fit the input cap and a passage
+   * with an eligibility keyword had to be left out (excerpt.ts). `truncated`
+   * is set whenever any document was excerpted.
+   */
+  excerptMissed?: boolean;
   /** Model items dropped because they failed validation or their quote was not found. */
   dropped?: number;
   /** Model items whose rule was turned into a manual check. */

@@ -63,7 +63,10 @@ export interface MergeInput {
   docs: readonly ExtractedDoc[];
   /** Every attachment's outcome, read or not. */
   files: readonly FileOutcome[];
-  /** True when the text sent to the model was cut at the length cap. */
+  /**
+   * True when the documents had to be excerpted to fit the input cap and a
+   * passage with an eligibility keyword was left out (excerpt.ts `missed`).
+   */
   truncated: boolean;
 }
 
@@ -126,7 +129,7 @@ export function mergeRequirements(input: MergeInput): Requirement[] {
     );
   }
   if (input.truncated) {
-    out.push(marker(nextId("truncated"), "문서 일부만 분석", "첨부 문서가 길어 앞부분만 분석함. 나머지 참가자격은 원문에서 확인", "첨부 문서가 길어 일부만 자동으로 분석했습니다."));
+    out.push(marker(nextId("truncated"), "문서 일부만 분석", "첨부 문서가 길어 참가자격 관련 부분 일부를 분석하지 못함. 나머지 참가자격은 원문에서 확인", "첨부 문서가 길어 참가자격 관련 부분 일부를 자동으로 분석하지 못했습니다."));
   }
   if (validation.dropped > 0) {
     out.push(

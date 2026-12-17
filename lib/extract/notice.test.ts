@@ -103,7 +103,18 @@ describe("extractNotice", () => {
     const r = await extractNotice(row(), deps({ maxInputChars: 120 }));
     expect(r.meta.truncated).toBe(true);
     expect(parseRequirements(r.update!.requirements).some((x) => x.id === "x-truncated")).toBe(true);
-    expect(r.meta.files.find((f) => f.name === "제안요청서.pdf")?.sentChars).toBe(0);
+    expect(r.meta.files.find((f) => f.name === "제안요청서.pdf")?.sentChars).toBeLessThan(NOTICE_TEXT.length);
+    expect(r.meta.excerptMissed).toBe(true);
+  });
+
+  it("does not add the manual item when only text without eligibility keywords was left out", async () => {
+    const filler = Array.from({ length: 400 }, (_, i) => `과업 내용 ${i + 1}: 정기 점검과 장애 대응 절차를 수행한다.`).join("\n");
+    const long = `${NOTICE_TEXT}\n${filler}`;
+    const parse = async (): Promise<ParseResult> => ({ ok: true, kind: "hwp", text: long, chars: long.length, cut: false });
+    const r = await extractNotice(row(), deps({ parse, maxInputChars: 8_000 }));
+    expect(r.meta.truncated).toBe(true);
+    expect(r.meta.excerptMissed).toBeUndefined();
+    expect(parseRequirements(r.update!.requirements).some((x) => x.id === "x-truncated")).toBe(false);
   });
 
   it("records failed without calling Claude when there is nothing to read", async () => {

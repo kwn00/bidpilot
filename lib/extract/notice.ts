@@ -177,6 +177,7 @@ export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): P
     deps.maxInputChars ?? MAX_INPUT_CHARS,
   );
   meta.truncated = message.truncated;
+  if (message.missed) meta.excerptMissed = true;
   let sentIndex = 0;
   meta.files = meta.files.map((f) => (f.status === "ok" ? { ...f, sentChars: message.sent[sentIndex++] } : f));
 
@@ -201,7 +202,7 @@ export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): P
   meta.dropped = validation.dropped;
   meta.downgraded = validation.downgraded;
 
-  const requirements = mergeRequirements({ stored: row.requirements, validation, docs, files: meta.files, truncated: message.truncated });
+  const requirements = mergeRequirements({ stored: row.requirements, validation, docs, files: meta.files, truncated: message.missed });
   return finish("extracted", undefined, {
     requirements: toJson(requirements),
     summary: validation.summary || row.summary,
