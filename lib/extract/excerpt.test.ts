@@ -61,6 +61,26 @@ describe("excerpt", () => {
     expect(out.text).toContain("중소기업자만 참가 가능");
   });
 
+  it("is not missed when only ordinary keyword passages (평가표, 인력) are left out", () => {
+    const table = Array.from({ length: 60 }, (_, i) => `${filler(20)}\n평가항목 ${i + 1}: 투입 인력의 자격과 수행실적을 정성 평가`).join("\n");
+    const text = `제3조(입찰참가자격) 중소기업자만 참가 가능\n${table}`;
+    const out = excerpt(text, 4_000);
+    expect(out).toMatchObject({ cut: true, missed: false });
+    expect(out.text).toContain("중소기업자만 참가 가능");
+  });
+
+  it("keeps a 실적 or 직접생산 clause ahead of ordinary keyword passages", () => {
+    const table = Array.from({ length: 60 }, (_, i) => `${filler(10)}\n평가항목 ${i + 1}: 투입 인력의 자격 평가`).join("\n");
+    const clause = "라. 공고일 기준 최근 3년 내 9천만원(VAT 포함) 이상 대학 학습관리시스템 구축 완료 실적이 있는 자";
+    const dp = "마. 정보시스템개발서비스 직접생산확인증명서를 소지한 자";
+    const text = `${table}\n${filler(40)}\n${clause}\n${dp}\n${filler(40)}`;
+    const out = excerpt(text, 6_000);
+    expect(out.cut).toBe(true);
+    expect(out.text).toContain(clause);
+    expect(out.text).toContain(dp);
+    expect(out.missed).toBe(false);
+  });
+
   it("starts and ends kept passages on whole lines", () => {
     const text = `${filler(300)}\n공동수급 불가: 단독으로만 참여할 수 있음\n${filler(300)}`;
     const out = excerpt(text, 4_000);
