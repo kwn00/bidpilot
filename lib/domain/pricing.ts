@@ -14,6 +14,7 @@
 // callers resolve those first (see `assumedBasePrice`) and hide the tools
 // when nothing is known.
 
+import { median } from "./format";
 import type { Bid } from "./types";
 
 /** Default 낙찰하한율 (%) when a qualification notice does not state one. */
@@ -32,6 +33,18 @@ export function assumedBasePrice(bid: Pick<Bid, "basePrice" | "estPrice">): { va
   }
   return null;
 }
+
+/**
+ * The calculator's starting 투찰금액: 기초금액 × (past 사정률 median, else 100%) ×
+ * 낙찰하한율, rounded up to 1,000원. The low end of where a bid stays valid.
+ */
+export function suggestedQualificationAmount(basePrice: number, lowerRatePct: number, history: readonly number[]): number {
+  const med = history.length ? median([...history]) : 100;
+  return Math.ceil((basePrice * (med / 100) * (lowerRatePct / 100)) / 1000) * 1000;
+}
+
+/** The negotiation simulator's starting 우리 투찰률 (%, of 추정가격). */
+export const DEFAULT_OUR_RATE = 92;
 
 export function negotiationPriceScore(maxPoints: number, myRate: number, lowestRate: number): number {
   const lowest = Math.min(myRate, lowestRate);

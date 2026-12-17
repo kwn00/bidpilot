@@ -3,6 +3,7 @@ import {
   assumedBasePrice,
   histogram,
   negotiationPriceScore,
+  suggestedQualificationAmount,
   qualificationBand,
   qualificationValidity,
   simulatedAssessRates,
@@ -96,5 +97,16 @@ describe("assumedBasePrice", () => {
   });
   it("is null when neither is known", () => {
     expect(assumedBasePrice({ estPrice: null })).toBeNull();
+  });
+});
+
+describe("suggestedQualificationAmount", () => {
+  it("starts at 기초금액 × 100% × 낙찰하한율 without history, rounded up to 1,000원", () => {
+    expect(suggestedQualificationAmount(100_000_000, 87.745, [])).toBe(87_745_000);
+    expect(suggestedQualificationAmount(123_456_789, 89.995, [])).toBe(111_105_000);
+  });
+
+  it("uses the median past 사정률 when there is history", () => {
+    expect(suggestedQualificationAmount(100_000_000, 90, [99, 101, 100.5])).toBe(90_450_000);
   });
 });

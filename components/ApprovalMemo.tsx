@@ -5,7 +5,7 @@ import { CheckCheck, Copy, Download, Sparkles, Square, Stamp } from "lucide-reac
 import type { MatchResult, Profile } from "@/lib/domain/types";
 import { VERDICT_LABEL } from "@/lib/domain/match";
 import { formatWon, fullDate, fullDateTime, kstParts } from "@/lib/domain/format";
-import { fileStem, memoDocNo, memoMarkdown, memoOpinion } from "./drafts";
+import { fileStem, memoBidLine, memoDocNo, memoMarkdown, memoOpinion, memoSchedule, scheduleWhen, type BidPlan } from "./drafts";
 import { copyText, downloadText, useAiStream } from "./ai";
 import { useAppInfo, useToast } from "./app-context";
 import { LoginLink } from "./account";
@@ -21,11 +21,14 @@ export function ApprovalMemo({
   onClose,
   match,
   profile,
+  plan,
 }: {
   open: boolean;
   onClose: () => void;
   match: MatchResult;
   profile: Profile;
+  /** What the price tool on the page is set to (투찰금액 or 투찰률). */
+  plan?: BidPlan;
 }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
@@ -36,7 +39,7 @@ export function ApprovalMemo({
   };
   return (
     <Modal open={open} onClose={close} title="입찰 참여 품의서" wide>
-      {opened && <MemoBody match={match} profile={profile} ai={ai} />}
+      {opened && <MemoBody match={match} profile={profile} ai={ai} plan={plan ?? {}} />}
     </Modal>
   );
 }
@@ -45,10 +48,12 @@ function MemoBody({
   match,
   profile,
   ai,
+  plan,
 }: {
   match: MatchResult;
   profile: Profile;
   ai: ReturnType<typeof useAiStream>;
+  plan: BidPlan;
 }) {
   const notify = useToast();
   const { aiConfigured } = useAppInfo();
@@ -70,7 +75,10 @@ function MemoBody({
     notify(`${who} 결재를 표시했어요.`);
   };
 
-  const md = () => memoMarkdown(match, profile, opinion, docNo, now);
+  const bidLine = memoBidLine(bid, plan);
+  const schedule = useMemo(() => memoSchedule(bid, now), [bid, now]);
+
+  const md = () => memoMarkdown(match, profile, opinion, docNo, now, plan);
 
   const onCopy = async () =>
     notify((await copyText(md())) ? "품의서를 복사했어요." : "이 화면에서는 복사가 막혀 있어요. .md 저장을 사용해 주세요.");
@@ -192,12 +200,30 @@ function MemoBody({
               <th scope="row">입찰 마감</th>
               <td className="num">{fullDateTime(bid.closeAt)}</td>
             </tr>
+            {bidLine && (
+              <tr>
+                <th scope="row">투찰 기준(안)</th>
+                <td className="num">{bidLine}</td>
+              </tr>
+            )}
             <tr>
               <th scope="row">판정</th>
               <td>
                 <strong className={`memo__verdict memo__verdict--${match.verdict}`}>{VERDICT_LABEL[match.verdict]}</strong>
               </td>
             </tr>
+          </tbody>
+        </table>
+
+        <h4 className="memo__h">준비 일정</h4>
+        <table className="memo__table">
+          <tbody>
+            {schedule.map((s) => (
+              <tr key={`${s.label}-${s.at}`}>
+                <th scope="row">{s.label}</th>
+                <td className="num">{scheduleWhen(s)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
 

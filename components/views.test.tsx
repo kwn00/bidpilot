@@ -15,7 +15,7 @@ import { WatchlistView } from "./WatchlistView";
 import { PrespecItem } from "./PrespecItem";
 import { DDay } from "./primitives";
 import type { WatchedBid } from "@/lib/data/source";
-import { memoMarkdown, memoOpinion, templateDraft } from "./drafts";
+import { memoBidLine, memoMarkdown, memoOpinion, memoSchedule, templateDraft } from "./drafts";
 import { listBid } from "./slim";
 import { BidCard } from "./BidCard";
 import { needsCheckLabel, titleStem } from "./labels";
@@ -658,6 +658,75 @@ describe("drafts on live-shaped notices", () => {
     const given = matchBid(liveBid({ method: "negotiation", ratio: { tech: 80, price: 20 }, competition: { techScores } }), profile, NOW);
     expect(memoOpinion(given, profile)).toContain("가격점수(배점 20점)");
     expect(memoMarkdown(given, profile, "의견", "입찰-2026-4567", NOW)).toContain("기술 80 : 가격 20");
+  });
+});
+
+describe("품의서: 투찰 기준(안)과 준비 일정", () => {
+  it("carries the 적격심사 투찰금액 from the calculator, else its starting amount", () => {
+    const bid = liveBid({ method: "qualification", estPrice: 90_000_000, basePrice: 100_000_000, lowerRate: 87.745, localGov: false });
+    const chosen = memoBidLine(bid, { amount: 88_000_000 })!;
+    expect(chosen).toContain("투찰금액 88,000,000원");
+    expect(chosen).toContain("기초금액 대비 88.000%");
+    expect(chosen).toContain("낙찰하한가 범위");
+    expect(chosen).not.toContain("가정");
+    // The calculator starts at 기초금액 × 100% × 낙찰하한율, rounded up to 1,000원.
+    expect(memoBidLine(bid)).toContain("투찰금액 87,745,000원");
+    const memo = memoMarkdown(matchBid(bid, profile, NOW), profile, "의견", "입찰-2026-4567", NOW, { amount: 88_000_000 });
+    expect(memo).toContain("| 투찰 기준(안) | 투찰금액 88,000,000원");
+    noJunk(memo);
+  });
+
+  it("says when the 기초금액 or 낙찰하한율 behind the amount is assumed", () => {
+    const line = memoBidLine(liveBid({ method: "qualification", estPrice: 90_000_000 }))!;
+    expect(line).toContain("기초금액 미확인, 추정가격 × 1.1로 가정");
+    expect(line).toContain("낙찰하한율 89.995% 가정");
+  });
+
+  it("carries the 협상 투찰률, with an amount only when 추정가격 is known", () => {
+    expect(memoBidLine(liveBid({ method: "negotiation", estPrice: 100_000_000 }), { rate: 90 })).toBe(
+      "투찰률 90.0% · 투찰금액 약 9,000만원 (추정가격 기준, 부가세 제외)",
+    );
+    expect(memoBidLine(liveBid({ method: "negotiation" }))).toBe("투찰률 92.0% (추정가격 미공개라 금액은 계산하지 않음)");
+  });
+
+  it("has no 투찰 기준 without a price to propose", () => {
+    expect(memoBidLine(liveBid({ method: "other", estPrice: 90_000_000 }))).toBeNull();
+    expect(memoBidLine(liveBid({ method: "qualification" }))).toBeNull();
+    expect(memoMarkdown(matchBid(liveBid(), profile, NOW), profile, "의견", "입찰-2026-4567", NOW)).not.toContain("투찰 기준(안)");
+  });
+
+  it("counts internal deadlines back from the close in business days, after the notice's 질의 마감", () => {
+    // Close Fri 2026-12-11 10:00 KST.
+    const bid = liveBid({
+      method: "negotiation",
+      questionAt: "2026-12-04T08:00:00.000Z",
+      closeAt: "2026-12-11T01:00:00.000Z",
+      openAt: "2026-12-11T02:00:00.000Z",
+    });
+    const rows = memoSchedule(bid, NOW).map((s) => [s.label, s.at, s.source]);
+    expect(rows).toEqual([
+      ["질의 마감", "2026-12-04T08:00:00.000Z", "공고"],
+      ["제안서 최종본 완성", "2026-12-08T09:00:00.000Z", "권장"],
+      ["참여 결재 완료", "2026-12-09T09:00:00.000Z", "권장"],
+      ["전자입찰서 제출(마감 당일 접속 지연 대비)", "2026-12-10T09:00:00.000Z", "권장"],
+      ["제안서·입찰 마감", "2026-12-11T01:00:00.000Z", "공고"],
+      ["개찰", "2026-12-11T02:00:00.000Z", "공고"],
+      ["제안서 평가·협상", "2026-12-15T15:00:00.000Z", "예상"],
+    ]);
+    // Suggested deadlines already past are left out.
+    const late = memoSchedule(bid, new Date("2026-12-09T12:00:00Z")).filter((s) => s.source === "권장").map((s) => s.label);
+    expect(late).toEqual(["전자입찰서 제출(마감 당일 접속 지연 대비)"]);
+    const memo = memoMarkdown(matchBid(bid, profile, NOW), profile, "의견", "입찰-2026-4567", NOW);
+    expect(memo).toContain("## 준비 일정");
+    expect(memo).toContain("- 참여 결재 완료: 2026.12.09 18:00 · 권장");
+  });
+
+  it("skips weekends and 공휴일 when counting back", () => {
+    // Close Mon 2026-12-28 10:00 KST: Fri 12-25 is 성탄절, so 결재 is Wed 12-23 and 제출 Thu 12-24.
+    const bid = liveBid({ method: "qualification", closeAt: "2026-12-28T01:00:00.000Z", openAt: "2026-12-28T02:00:00.000Z" });
+    const at = Object.fromEntries(memoSchedule(bid, NOW).map((s) => [s.label, s.at]));
+    expect(at["참여 결재 완료"]).toBe("2026-12-23T09:00:00.000Z");
+    expect(at["전자입찰서 제출(마감 당일 접속 지연 대비)"]).toBe("2026-12-24T09:00:00.000Z");
   });
 });
 

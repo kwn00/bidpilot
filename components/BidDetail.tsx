@@ -25,6 +25,7 @@ import { BiddersBars, TechScoreChart } from "./charts";
 import { DEFAULT_RATIO, NegotiationSimulator, QualificationCalculator } from "./PriceTools";
 import { DraftPanel } from "./DraftPanel";
 import { ApprovalMemo } from "./ApprovalMemo";
+import type { BidPlan } from "./drafts";
 import { ModeBadge } from "./app-context";
 import { useWorkspace } from "./workspace";
 import { G2B_HOME, methodLabel, money, requirementsNote, safeHref } from "./labels";
@@ -41,6 +42,8 @@ interface TimelineItem {
 export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: string; now: string }) {
   const { profile, isWatched, toggleWatch } = useWorkspace();
   const [memoOpen, setMemoOpen] = useState(false);
+  // What the price tool is set to, for the 품의서's 투찰 기준(안).
+  const [plan, setPlan] = useState<BidPlan>({});
   const at = useMemo(() => new Date(now), [now]);
   const match = useMemo(() => matchBid(bid, profile, at), [bid, profile, at]);
   const { verdict, checks } = match;
@@ -275,12 +278,12 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
                   : `배점 정보 없음 · 기술 ${DEFAULT_RATIO.tech} : 가격 ${DEFAULT_RATIO.price} 가정`
               }
             >
-              <NegotiationSimulator bid={bid} />
+              <NegotiationSimulator bid={bid} onRate={(rate) => setPlan({ rate })} />
             </Section>
           )}
           {priceTool === "qualification" && base && (
             <Section title="투찰 구간 계산기" eyebrow="적격심사 · 낙찰하한가 기준">
-              <QualificationCalculator bid={bid} base={base} rate={bid.lowerRate ?? DEFAULT_LOWER_RATE} />
+              <QualificationCalculator bid={bid} base={base} rate={bid.lowerRate ?? DEFAULT_LOWER_RATE} onAmount={(amount) => setPlan({ amount })} />
             </Section>
           )}
 
@@ -363,7 +366,7 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
         </aside>
       </div>
 
-      <ApprovalMemo open={memoOpen} onClose={() => setMemoOpen(false)} match={match} profile={profile} />
+      <ApprovalMemo open={memoOpen} onClose={() => setMemoOpen(false)} match={match} profile={profile} plan={plan} />
     </div>
   );
 }
