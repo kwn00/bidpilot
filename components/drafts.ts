@@ -7,8 +7,26 @@
 
 import type { MatchResult, Profile } from "@/lib/domain/types";
 import { SIZE_LABEL, STATUS_LABEL, VERDICT_LABEL, regionLabel } from "@/lib/domain/match";
-import { formatWon, fullDate, fullDateTime, kstParts, median } from "@/lib/domain/format";
-import { DEFAULT_LOWER_RATE, assumedBasePrice, qualificationBand } from "@/lib/domain/pricing";
+import type { Bid } from "@/lib/domain/types";
+import {
+  KR_WEEKDAY_HOLIDAYS,
+  businessDayNumber,
+  formatWon,
+  formatWonExact,
+  fullDate,
+  fullDateTime,
+  kstDayStart,
+  kstParts,
+  median,
+} from "@/lib/domain/format";
+import {
+  DEFAULT_LOWER_RATE,
+  DEFAULT_OUR_RATE,
+  assumedBasePrice,
+  qualificationBand,
+  qualificationValidity,
+  suggestedQualificationAmount,
+} from "@/lib/domain/pricing";
 import { methodLabel, titleStem } from "./labels";
 
 const TODO = "[확인 필요]";
@@ -165,14 +183,94 @@ export function memoOpinion(m: MatchResult, profile: Profile): string {
   return parts.join(" ");
 }
 
+// ---- 품의서: 투찰 기준과 준비 일정 -----------------------------------------------------
+
+/**
+ * What the price tool on the notice page is set to: the 적격심사 투찰금액 (원) or the
+ * 협상 우리 투찰률 (% of 추정가격). Absent fields fall back to the tools' starting values.
+ */
+export interface BidPlan {
+  amount?: number;
+  rate?: number;
+}
+
+/**
+ * The 품의서's 투찰 기준(안) line, computed from the notice and the price tool, or
+ * null when the notice has no price to propose (기초금액·추정가격 unknown, other methods).
+ */
+export function memoBidLine(bid: Bid, plan: BidPlan = {}): string | null {
+  if (bid.method === "qualification") {
+    const base = assumedBasePrice(bid);
+    if (!base) return null;
+    const rate = bid.lowerRate ?? DEFAULT_LOWER_RATE;
+    const history = bid.competition.assessRates ?? [];
+    const amount = plan.amount ?? suggestedQualificationAmount(base.value, rate, history);
+    const band = qualificationBand(base.value, rate, bid.localGov);
+    const p = qualificationValidity(amount, base.value, rate, bid.localGov, history).model;
+    const notes = [base.assumed ? "기초금액 미확인, 추정가격 × 1.1로 가정" : null, bid.lowerRate === undefined ? `낙찰하한율 ${rate.toFixed(3)}% 가정` : null].filter(Boolean);
+    return (
+      `투찰금액 ${formatWonExact(amount)} (기초금액 대비 ${((amount / base.value) * 100).toFixed(3)}%, 하한가 이상일 확률 ${(p * 100).toFixed(1)}%)` +
+      ` · 낙찰하한가 범위 ${formatWon(band.floorMin)} ~ ${formatWon(band.floorMax)}` +
+      (notes.length ? ` · ${notes.join(", ")}` : "")
+    );
+  }
+  if (bid.method === "negotiation") {
+    const rate = plan.rate ?? DEFAULT_OUR_RATE;
+    return bid.estPrice === null
+      ? `투찰률 ${rate.toFixed(1)}% (추정가격 미공개라 금액은 계산하지 않음)`
+      : `투찰률 ${rate.toFixed(1)}% · 투찰금액 약 ${formatWon((bid.estPrice * rate) / 100)} (추정가격 기준, 부가세 제외)`;
+  }
+  return null;
+}
+
+export interface ScheduleItem {
+  label: string;
+  /** ISO. */
+  at: string;
+  /** "공고" for dates the notice gives, "권장" for the suggested internal deadlines. */
+  source: "공고" | "권장" | "예상";
+  withTime?: boolean;
+}
+
+/**
+ * 준비 일정 for the 품의서: the notice's own dates and suggested internal deadlines
+ * counted back from the close in business days (weekends and 공휴일 skipped). A
+ * suggested deadline that is already past at `now` is left out.
+ */
+export function memoSchedule(bid: Bid, now: Date = new Date()): ScheduleItem[] {
+  const close = new Date(bid.closeAt);
+  const before = (days: number, hour: number) => kstDayStart(businessDayNumber(-days, close, KR_WEEKDAY_HOLIDAYS), hour).toISOString();
+  const suggested: ScheduleItem[] = [
+    ...(bid.method === "negotiation" ? [{ label: "제안서 최종본 완성", at: before(3, 18), source: "권장" as const }] : []),
+    { label: "참여 결재 완료", at: before(2, 18), source: "권장" },
+    { label: "전자입찰서 제출(마감 당일 접속 지연 대비)", at: before(1, 18), source: "권장" },
+  ];
+  const items: ScheduleItem[] = [
+    ...(bid.questionAt ? [{ label: "질의 마감", at: bid.questionAt, source: "공고" as const, withTime: true }] : []),
+    ...suggested.filter((s) => Date.parse(s.at) > now.getTime() && Date.parse(s.at) < close.getTime()),
+    { label: bid.method === "negotiation" ? "제안서·입찰 마감" : "입찰 마감", at: bid.closeAt, source: "공고", withTime: true },
+    { label: "개찰", at: bid.openAt, source: "공고", withTime: true },
+    ...(bid.method === "negotiation"
+      ? [{ label: "제안서 평가·협상", at: kstDayStart(businessDayNumber(3, new Date(bid.openAt), KR_WEEKDAY_HOLIDAYS)).toISOString(), source: "예상" as const }]
+      : []),
+  ];
+  return items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** "2026.12.22 18:00 · 권장": when, and where the date comes from. */
+export function scheduleWhen(item: ScheduleItem): string {
+  return `${item.withTime || item.source === "권장" ? fullDateTime(item.at) : fullDate(item.at)} · ${item.source}`;
+}
+
 /** 입찰-2026-4321: the year (KST) and the notice number's last four characters. */
 export function memoDocNo(bidNo: string, now: Date = new Date()): string {
   return `입찰-${kstParts(now).year}-${bidNo.slice(-4)}`;
 }
 
-export function memoMarkdown(m: MatchResult, profile: Profile, opinion: string, docNo: string, now: Date = new Date()): string {
+export function memoMarkdown(m: MatchResult, profile: Profile, opinion: string, docNo: string, now: Date = new Date(), plan: BidPlan = {}): string {
   const { bid } = m;
   const price = bid.estPrice === null ? "미공개" : `${formatWon(bid.estPrice)} (VAT 제외)`;
+  const bidLine = memoBidLine(bid, plan);
   return [
     `# 입찰 참여 품의서`,
     `문서번호 ${docNo} · 기안일 ${fullDate(now)} · ${profile.companyName}`,
@@ -185,7 +283,11 @@ export function memoMarkdown(m: MatchResult, profile: Profile, opinion: string, 
     `| 추정가격 | ${price} |`,
     `| 계약방법 | ${methodLabel(bid)}${bid.ratio ? ` (기술 ${bid.ratio.tech} : 가격 ${bid.ratio.price})` : ""} |`,
     `| 입찰 마감 | ${fullDateTime(bid.closeAt)} |`,
+    ...(bidLine ? [`| 투찰 기준(안) | ${bidLine} |`] : []),
     `| 판정 | ${VERDICT_LABEL[m.verdict]} |`,
+    ``,
+    `## 준비 일정`,
+    ...memoSchedule(bid, now).map((s) => `- ${s.label}: ${scheduleWhen(s)}`),
     ``,
     `## 참가자격 검토`,
     ...m.checks.map((c) => `- ${c.requirement.title}: ${STATUS_LABEL[c.status]}. ${c.note}`),

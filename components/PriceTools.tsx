@@ -2,7 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import type { Bid } from "@/lib/domain/types";
-import { negotiationPriceScore, qualificationBand, qualificationValidity } from "@/lib/domain/pricing";
+import { DEFAULT_OUR_RATE, negotiationPriceScore, qualificationBand, qualificationValidity, suggestedQualificationAmount } from "@/lib/domain/pricing";
 import { formatWon, formatWonExact, median } from "@/lib/domain/format";
 import { AssessHistogram } from "./charts";
 import { useSettled } from "./controls";
@@ -62,9 +62,14 @@ function RangeField({
 /** Assumed split when the notice data has no 배점 (techAbltEvlRt / bidPrceEvlRt). */
 export const DEFAULT_RATIO = { tech: 90, price: 10 } as const;
 
-export function NegotiationSimulator({ bid }: { bid: Bid }) {
+/** `onRate`: told every change of 우리 투찰률, so the 품의서 can carry it. */
+export function NegotiationSimulator({ bid, onRate }: { bid: Bid; onRate?: (rate: number) => void }) {
   const ratio = bid.ratio ?? DEFAULT_RATIO;
-  const [mine, setMine] = useState(92);
+  const [mine, setMineState] = useState(DEFAULT_OUR_RATE);
+  const setMine = (v: number) => {
+    setMineState(v);
+    onRate?.(v);
+  };
   const [rival, setRival] = useState(88);
   const myScore = negotiationPriceScore(ratio.price, mine, rival);
   const rivalScore = negotiationPriceScore(ratio.price, rival, mine);
@@ -142,22 +147,28 @@ const EMPTY: number[] = [];
 /**
  * `base` comes from assumedBasePrice(bid): the published 기초금액, or
  * 추정가격 × 1.1 flagged `assumed`. Callers hide the tool when it is null.
+ * `onAmount`: told every change of the 투찰금액, so the 품의서 can carry it.
  */
 export function QualificationCalculator({
   bid,
   base: { value: base, assumed },
   rate,
+  onAmount,
 }: {
   bid: Bid;
   base: { value: number; assumed: boolean };
   /** 낙찰하한율 (%), the published one or DEFAULT_LOWER_RATE. */
   rate: number;
+  onAmount?: (amount: number) => void;
 }) {
   const history = bid.competition.assessRates ?? EMPTY;
   const band = qualificationBand(base, rate, bid.localGov);
-  const med = history.length ? median(history) : 100;
-  const suggested = Math.ceil((base * (med / 100) * (rate / 100)) / 1000) * 1000;
-  const [amount, setAmount] = useState(suggested);
+  const suggested = suggestedQualificationAmount(base, rate, history);
+  const [amount, setAmountState] = useState(suggested);
+  const setAmount = (v: number) => {
+    setAmountState(v);
+    onAmount?.(v);
+  };
   const lo = Math.floor((band.floorMin * 0.995) / 1000) * 1000;
   const hi = Math.ceil((band.floorMax * 1.005) / 1000) * 1000;
   const validity = useMemo(
