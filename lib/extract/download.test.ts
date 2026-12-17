@@ -155,6 +155,24 @@ describe("selectAttachments", () => {
     expect(skipped.every((s) => s.status === "skipped")).toBe(true);
   });
 
+  it("reads .zip and .docx, ranks boilerplate packs last and skips other archives and spreadsheets", () => {
+    const { selected, skipped } = selectAttachments([
+      { name: "청렴계약 이행각서.hwp", url: "u1" },
+      { name: "입찰공고문.zip", url: "u2" },
+      { name: "제안요청서.docx", url: "u3" },
+      { name: "용역 일반조건.pdf", url: "u4" },
+      { name: "과업지시서.hwp", url: "u5" },
+      { name: "첨부.7z", url: "u6" },
+      { name: "산출내역서.xlsx", url: "u7" },
+    ]);
+    expect(selected.map((a) => a.name)).toEqual(["입찰공고문.zip", "제안요청서.docx", "과업지시서.hwp", "청렴계약 이행각서.hwp"]);
+    expect(skipped).toEqual([
+      { name: "첨부.7z", url: "u6", status: "skipped", error: "압축 파일(.7z)은 읽지 않음" },
+      { name: "산출내역서.xlsx", url: "u7", status: "skipped", error: "읽지 않는 형식(.xlsx)" },
+      { name: "용역 일반조건.pdf", url: "u4", status: "skipped", error: "공고당 최대 4개만 읽음" },
+    ]);
+  });
+
   it("tries files without an extension", () => {
     expect(selectAttachments([{ name: "첨부 파일 1", url: "u" }]).selected).toHaveLength(1);
   });

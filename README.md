@@ -56,7 +56,7 @@ npm run dev
 | 일정 | 시각 | 라우트 | 내용 |
 | --- | --- | --- | --- |
 | `g2b-collect` | 07:10, 12:10, 17:10, 21:10 | `app/api/jobs/collect` | 최근 48시간의 용역 입찰공고(등록·변경)와 사전규격을 모아 SW 공고만 저장 |
-| `g2b-extract` | 07:00~22:30, 30분마다 | `app/api/jobs/extract` | 마감이 가까운 공고부터 첨부(PDF, HWPX, HWP)를 읽어 참가자격을 Claude로 구조화(실행당 최대 40건) |
+| `g2b-extract` | 07:00~22:30, 30분마다 | `app/api/jobs/extract` | 마감이 가까운 공고부터 첨부(PDF, HWPX, HWP, DOCX, ZIP 안 문서)를 읽어 참가자격을 Claude로 구조화(실행당 최대 40건) |
 
 실행 기록은 Supabase `collection_runs` 테이블과 Vercel 대시보드의 Schedules에서 봅니다.
 
@@ -73,7 +73,7 @@ npm run dev
 | `lib/db/` | DB 행 타입과 행 ↔ 도메인 변환(jsonb 검증 포함) |
 | `lib/supabase/` | Supabase 클라이언트(서버, 브라우저, 관리자) |
 | `lib/g2b/` | 나라장터 OpenAPI 클라이언트와 수집기. API 주소와 필드 이름은 모두 `spec.ts`에 있음 |
-| `lib/extract/` | 첨부 문서(PDF, HWPX, HWP) 내려받기·읽기와 자격요건 추출 |
+| `lib/extract/` | 첨부 문서(PDF, HWPX, HWP, DOCX, ZIP 안 문서) 내려받기·읽기와 자격요건 추출 |
 | `lib/ai/` | Claude 초안·품의서 라우트의 공통 처리, 프롬프트, 사용자별 하루 한도 |
 | `lib/security/` | 콘텐츠 보안 정책(`csp.ts`): 어떤 출처를 왜 허용하는지 주석에 있음 |
 | `lib/jobs/` | 정기 작업 라우트 공통 래퍼(`CRON_SECRET` 확인, 일정 이름 확인, 중복 실행 방지, `handleSchedule`) |

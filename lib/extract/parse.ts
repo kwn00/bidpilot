@@ -1,11 +1,16 @@
-// Text extraction from notice attachments: PDF, HWPX and HWP 5.0.
+// Text extraction from notice attachments: PDF, HWPX, HWP 5.0, DOCX, and the
+// documents of those kinds inside a ZIP archive.
 //
 // The format is decided by the bytes, not the file name (나라장터 file names
 // often lack an extension or carry the wrong one):
 //   %PDF-                    → PDF (unpdf: serverless PDF.js build)
 //   PK.. with Contents/section*.xml → HWPX (jszip + fast-xml-parser)
+//   PK.. with word/document.xml     → DOCX (same)
+//   PK.. otherwise           → archive: up to MAX_ARCHIVE_DOCS documents in it,
+//                              best name first (공고문, 제안요청서, ...), one level deep
 //   D0 CF 11 E0 (CFB / OLE2) → HWP 5.0 (hwp-convert, pure TypeScript)
-// Anything else (ZIP archives, Word/Excel, HWP 3.0, images) is `unsupported`.
+// Anything else (Excel, PowerPoint, HWP 3.0, images) is `unsupported`. Excel
+// attachments are 산출내역서 / 설계내역서 (prices), not eligibility text.
 // An HTML page instead of a file (an error or login page) is `failed`, so a
 // later run tries again.
 //
@@ -17,7 +22,8 @@
 import JSZip from "jszip";
 import { XMLParser } from "fast-xml-parser";
 import type { DocKind } from "./types";
-import { cleanText, cutAt, looksReadable, pageMarker, sectionMarker } from "./text";
+import { cleanText, cutAt, extensionOf, looksReadable, pageMarker, sectionMarker } from "./text";
+import { attachmentScore } from "./select";
 
 export const MAX_PDF_PAGES = 300;
 /** Per-file text cap, far above the per-notice cap in claude.ts; only guards memory. */
@@ -25,6 +31,13 @@ export const MAX_FILE_CHARS = 600_000;
 const PDF_TIMEOUT_MS = 30_000;
 const MAX_XML_BYTES = 20 * 1024 * 1024;
 const MAX_HWPX_TOTAL_BYTES = 60 * 1024 * 1024;
+/** Documents read from one archive, best name first. */
+export const MAX_ARCHIVE_DOCS = 3;
+/** An archive listing more files than this is not opened (a zip bomb guard). */
+const MAX_ARCHIVE_ENTRIES = 300;
+/** A document in an archive larger than this (uncompressed) is not read. */
+const MAX_ARCHIVE_DOC_BYTES = 30 * 1024 * 1024;
+const ARCHIVE_DOC_EXT = new Set(["pdf", "hwp", "hwpx", "docx"]);
 
 export type Detected = DocKind | "zip" | "cfb" | "hwp3" | "html" | "unknown";
 
@@ -178,6 +191,90 @@ export async function parseHwpx(zip: JSZip): Promise<ParseResult> {
   }
 }
 
+// ---- DOCX -------------------------------------------------------------------------
+
+/** Text of word/document.xml: w:t runs, a line per w:p, cells of a w:tr side by side. */
+export async function parseDocx(zip: JSZip): Promise<ParseResult> {
+  const doc = zip.file("word/document.xml");
+  if (!doc) return { ok: false, status: "unsupported", kind: "docx", error: "Word 본문(word/document.xml)이 없음" };
+  const size = declaredSize(doc);
+  if (size !== null && size > MAX_XML_BYTES) return { ok: false, status: "unsupported", kind: "docx", error: "본문 XML이 너무 큼" };
+  try {
+    const source = await doc.async("string");
+    if (source.length > MAX_XML_BYTES) return { ok: false, status: "unsupported", kind: "docx", error: "본문 XML이 너무 큼" };
+    // Same element names as OWPML where it matters: t (text), p (paragraph), tr / tc (table).
+    return finish("docx", hwpxSectionText(source));
+  } catch (err) {
+    return { ok: false, status: "unsupported", kind: "docx", error: `Word 문서를 읽지 못함(${errText(err)})` };
+  }
+}
+
+// ---- ZIP archives -----------------------------------------------------------------
+
+/**
+ * File names in a ZIP without the UTF-8 flag are usually CP949 (Windows in Korean).
+ * JSZip calls this only for those names; valid UTF-8 is kept as is.
+ */
+export function decodeZipName(bytes: ArrayLike<number> | string[]): string {
+  const u8 = Uint8Array.from(Array.from(bytes as ArrayLike<number | string>, (b) => (typeof b === "string" ? b.charCodeAt(0) : b)));
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(u8);
+  } catch {
+    return new TextDecoder("euc-kr").decode(u8);
+  }
+}
+
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * Up to MAX_ARCHIVE_DOCS documents (PDF, HWP, HWPX, DOCX) of an archive, ranked
+ * by name like the attachments themselves, each under a 〔압축 파일 안: name〕
+ * line. Archives inside the archive are not opened.
+ */
+async function parseArchive(zip: JSZip): Promise<ParseResult> {
+  const entries = Object.values(zip.files).filter((f) => !f.dir && !/(^|\/)__MACOSX\//.test(f.name) && !baseName(f.name).startsWith("._"));
+  if (entries.length > MAX_ARCHIVE_ENTRIES) return { ok: false, status: "unsupported", kind: "zip", error: `압축 파일 안 파일이 너무 많음(${entries.length}개)` };
+  const docs = entries
+    .map((f, i) => ({ f, i, name: baseName(f.name) }))
+    .filter((e) => ARCHIVE_DOC_EXT.has(extensionOf(e.name)))
+    .sort((a, b) => attachmentScore(a.name) - attachmentScore(b.name) || a.i - b.i);
+  if (docs.length === 0) return { ok: false, status: "unsupported", kind: "zip", error: "압축 파일 안에 읽을 수 있는 문서가 없음" };
+
+  const parts: string[] = [];
+  const errors: string[] = [];
+  let failed = false;
+  for (const { f, name } of docs.slice(0, MAX_ARCHIVE_DOCS)) {
+    const size = declaredSize(f);
+    if (size !== null && size > MAX_ARCHIVE_DOC_BYTES) {
+      errors.push(`${name}: 파일이 너무 큼`);
+      continue;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await f.async("uint8array");
+    } catch (err) {
+      errors.push(`${name}: ${errText(err)}`);
+      continue;
+    }
+    if (bytes.length > MAX_ARCHIVE_DOC_BYTES) {
+      errors.push(`${name}: 파일이 너무 큼`);
+      continue;
+    }
+    const r = await parseDocument(bytes, null, false);
+    if (r.ok) parts.push(`〔압축 파일 안: ${name}〕\n${r.text}`);
+    else {
+      if (r.status === "failed") failed = true;
+      errors.push(`${name}: ${r.error}`);
+    }
+  }
+  if (parts.length === 0) {
+    return { ok: false, status: failed ? "failed" : "unsupported", kind: "zip", error: `압축 파일 안 문서를 읽지 못함(${errors[0] ?? "읽을 문서 없음"})`.slice(0, 200) };
+  }
+  const text = parts.join("\n\n");
+  const cut = text.length > MAX_FILE_CHARS;
+  return { ok: true, kind: "zip", text: cut ? cutAt(text, MAX_FILE_CHARS) : text, chars: text.length, cut };
+}
+
 // ---- HWP 5.0 ----------------------------------------------------------------------
 
 const SECTION_SENTINEL = "\n\u0001\u0002section\u0002\u0001\n";
@@ -199,8 +296,12 @@ export async function parseHwp(bytes: Uint8Array): Promise<ParseResult> {
 
 // ---- entry point ------------------------------------------------------------------
 
-/** Extract text from downloaded attachment bytes. Never throws. */
-export async function parseDocument(bytes: Uint8Array, contentType?: string | null): Promise<ParseResult> {
+/**
+ * Extract text from downloaded attachment bytes. Never throws. `archives`:
+ * whether a ZIP that is neither HWPX nor DOCX is opened as an archive (false
+ * for a file inside an archive).
+ */
+export async function parseDocument(bytes: Uint8Array, contentType?: string | null, archives = true): Promise<ParseResult> {
   const kind = sniff(bytes, contentType);
   switch (kind) {
     case "pdf":
@@ -210,13 +311,17 @@ export async function parseDocument(bytes: Uint8Array, contentType?: string | nu
     case "zip": {
       let zip: JSZip;
       try {
-        zip = await JSZip.loadAsync(bytes);
+        zip = await JSZip.loadAsync(bytes, { decodeFileName: decodeZipName });
       } catch (err) {
         return { ok: false, status: "unsupported", error: `ZIP을 열지 못함(${errText(err)})` };
       }
       if (sectionFiles(zip).length > 0) return parseHwpx(zip);
-      const isOffice = Object.keys(zip.files).some((n) => /^(word|xl|ppt)\//.test(n));
-      return { ok: false, status: "unsupported", error: isOffice ? "MS Office 문서는 읽지 않음" : "압축 파일은 읽지 않음" };
+      if (zip.file("word/document.xml")) return parseDocx(zip);
+      if (Object.keys(zip.files).some((n) => /^(xl|ppt)\//.test(n))) {
+        return { ok: false, status: "unsupported", error: "Excel·PowerPoint 문서는 읽지 않음" };
+      }
+      if (!archives) return { ok: false, status: "unsupported", error: "압축 파일 안의 압축 파일은 열지 않음" };
+      return parseArchive(zip);
     }
     case "hwp3":
       return { ok: false, status: "unsupported", error: "HWP 3.0 문서는 읽지 않음" };
