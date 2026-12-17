@@ -6,6 +6,7 @@
 //   as on Supabase), whatever limit or range was asked for;
 // - `select(cols, { count: "exact" })` reports how many rows matched, which
 //   PostgREST sends in Content-Range and Max rows does not cap.
+// Selected columns may be `alias:column->key` (a jsonb field), as PostgREST allows.
 // A table that is not given answers like a relation the migrations have not
 // created yet (PGRST205). Not used by the app.
 
@@ -21,6 +22,15 @@ export interface PgCall {
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T/;
+
+/** One selected column: `col`, or `alias:col->key` (a jsonb field, null when absent). */
+function pick(r: Row, c: string): [string, unknown] {
+  const path = c.match(/^(\w+):(\w+)->(\w+)$/);
+  if (!path) return [c, r[c] ?? null];
+  const obj = r[path[2]!];
+  const v = obj && typeof obj === "object" && !Array.isArray(obj) ? (obj as Row)[path[3]!] : undefined;
+  return [path[1]!, v ?? null];
+}
 
 function compare(a: unknown, b: unknown): number {
   if (typeof a === "string" && typeof b === "string" && ISO.test(a) && ISO.test(b)) return Date.parse(a) - Date.parse(b);
@@ -107,7 +117,7 @@ export function fakePostgrest(opts: {
       const take = Math.min(limit ?? maxRows, maxRows);
       const page = matched.slice(offset, offset + take);
       const cols = call.columns === "*" ? null : call.columns.split(",").map((c) => c.trim());
-      const data = page.map((r) => (cols ? Object.fromEntries(cols.map((c) => [c, r[c] ?? null])) : { ...r }));
+      const data = page.map((r) => (cols ? Object.fromEntries(cols.map((c) => pick(r, c))) : { ...r }));
       call.returned = data.length;
       const count = call.count ? matched.length : null;
       if (single) return { data: data[0] ?? null, error: null, count };

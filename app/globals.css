@@ -826,6 +826,26 @@ h1[tabindex="-1"]:focus,
   gap: 8px;
   flex-wrap: wrap;
 }
+.feed__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.feed__toggle input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.feed__toggle .num {
+  color: var(--ink-3);
+}
 .group {
   display: grid;
   gap: 12px;

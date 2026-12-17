@@ -10,6 +10,7 @@ import { DEADLINE_BUSINESS_DAYS, closesOn, countPostedSince, deadlineDays, newNo
 import { BidCard } from "./BidCard";
 import { PrespecItem } from "./PrespecItem";
 import { railPrespecs } from "@/lib/domain/prespec";
+import { titleOnlySw } from "@/lib/domain/sw-basis";
 import { SegmentedControl, useSettled } from "./controls";
 import { ModeBadge } from "./app-context";
 import { useWorkspace } from "./workspace";
@@ -53,6 +54,7 @@ export function TodayView({
   const [method, setMethod] = useState<Method>("all");
   const [query, setQuery] = useState("");
   const [showNo, setShowNo] = useState(false);
+  const [hideTitleOnly, setHideTitleOnly] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const feedTitleRef = useRef<HTMLHeadingElement>(null);
 
@@ -66,6 +68,11 @@ export function TodayView({
   const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
   const hiddenCount = every.length - matches.length;
   const counts = verdictCounts(matches);
+  // Notices counted as SW only by words in their title (no 정보화사업·SW사업 flag,
+  // 업종 1468 or ICT 분류): shown by default, hidden from the feed on request.
+  const titleOnlyCount = useMemo(() => matches.filter((m) => titleOnlySw(m.bid)).length, [matches]);
+  const feed = useMemo(() => (hideTitleOnly ? matches.filter((m) => !titleOnlySw(m.bid)) : matches), [matches, hideTitleOnly]);
+  const feedCounts = verdictCounts(feed);
   // One deadline window for the brief and the rail (lib/domain/brief.ts).
   const days = useMemo(() => deadlineDays(at), [at]);
   const goSoon = matches.filter((m) => m.verdict === "go" && closesOn(m.bid.closeAt, days)).length;
@@ -79,7 +86,7 @@ export function TodayView({
 
   const q = fold(query.trim());
   const list = useMemo(() => {
-    const out = matches.filter(
+    const out = feed.filter(
       (m) =>
         (method === "all" || m.bid.method === method) &&
         (filter === "all" || m.verdict === filter) &&
@@ -88,10 +95,10 @@ export function TodayView({
     if (sort === "due") out.sort((a, b) => Date.parse(a.bid.closeAt) - Date.parse(b.bid.closeAt));
     if (sort === "fit") out.sort((a, b) => b.fit - a.fit);
     return out;
-  }, [matches, filter, sort, method, q]);
+  }, [feed, filter, sort, method, q]);
 
   // Paging restarts whenever the filters change.
-  const filterKey = `${filter}|${sort}|${method}|${q}`;
+  const filterKey = `${filter}|${sort}|${method}|${q}|${hideTitleOnly}`;
   const [paging, setPaging] = useState<{ key: string; limits: Partial<Record<GroupKey, number>> }>({ key: filterKey, limits: {} });
   const limits = paging.key === filterKey ? paging.limits : {};
   const limitOf = (g: GroupKey) => limits[g] ?? PAGE;
@@ -130,6 +137,7 @@ export function TodayView({
     setFilter("all");
     setMethod("all");
     setQuery("");
+    setHideTitleOnly(false);
     setSort("due");
     window.requestAnimationFrame(() => {
       feedTitleRef.current?.scrollIntoView({ block: "start" });
@@ -240,10 +248,10 @@ export function TodayView({
                 value={filter}
                 onChange={setFilter}
                 options={[
-                  { value: "all", label: "전체", count: matches.length },
-                  { value: "go", label: "참여가능", count: counts.go },
-                  { value: "check", label: "확인필요", count: counts.check },
-                  { value: "no", label: "참여불가", count: counts.no },
+                  { value: "all", label: "전체", count: feed.length },
+                  { value: "go", label: "참여가능", count: feedCounts.go },
+                  { value: "check", label: "확인필요", count: feedCounts.check },
+                  { value: "no", label: "참여불가", count: feedCounts.no },
                 ]}
               />
               <div className="feed__selects">
@@ -268,6 +276,14 @@ export function TodayView({
                 </label>
               </div>
             </div>
+            {(titleOnlyCount > 0 || hideTitleOnly) && (
+              <label className="feed__toggle">
+                <input type="checkbox" checked={hideTitleOnly} onChange={(e) => setHideTitleOnly(e.target.checked)} />
+                <span>
+                  공고명으로만 SW로 분류한 공고 숨기기 <span className="num">{titleOnlyCount}건</span>
+                </span>
+              </label>
+            )}
             <p className="sr-only" aria-live="polite" aria-atomic="true">
               {announce}
             </p>

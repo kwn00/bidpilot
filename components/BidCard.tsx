@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Bookmark, BookmarkCheck, FilePenLine, FileSearch, Zap } from "lucide-react";
 import type { MatchResult } from "@/lib/domain/types";
 import { shortDate } from "@/lib/domain/format";
+import { titleOnlySw } from "@/lib/domain/sw-basis";
 import { DDay, ScoreRing, StatusIcon, VerdictChip } from "./primitives";
 import { methodShort, money, needsCheckLabel, requirementsTag } from "./labels";
 import { ModeBadge } from "./app-context";
@@ -57,6 +58,11 @@ export function BidCard({
           </span>
         )}
         {excludedBy && <span className="tag">제외 키워드로 숨김</span>}
+        {titleOnlySw(bid) && (
+          <span className="tag" title="발주기관이 SW사업으로 표시하지 않았고, 공고명만 보고 SW 공고로 분류했어요">
+            공고명으로만 SW 분류
+          </span>
+        )}
         {showOrigin && <ModeBadge origin={bid.source} />}
         <span className="bid-card__spacer" />
         <span className="bid-card__due">

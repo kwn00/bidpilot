@@ -20,6 +20,7 @@ import { STATUS_LABEL, matchBid } from "@/lib/domain/match";
 import { businessDayNumber, daysUntil, formatWon, fullDateTime, kstDayStart, mean, shortDate, timeOfDay } from "@/lib/domain/format";
 import { DEFAULT_LOWER_RATE, assumedBasePrice } from "@/lib/domain/pricing";
 import { attachmentsWithReads } from "@/lib/domain/attachments";
+import { swBasisLabels, titleOnlySw } from "@/lib/domain/sw-basis";
 import { DDay, Section, StatusIcon, VerdictChip, VerdictStamp } from "./primitives";
 import { BiddersBars, TechScoreChart } from "./charts";
 import { DEFAULT_RATIO, NegotiationSimulator, QualificationCalculator } from "./PriceTools";
@@ -162,6 +163,15 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
               <dt>지역</dt>
               <dd>{regionText}</dd>
             </div>
+            {bid.swReasons && (
+              <div>
+                <dt>SW 분류 근거</dt>
+                <dd>
+                  {swBasisLabels(bid.swReasons).join(", ")}
+                  {titleOnlySw(bid) && <span className="tag">공고명으로만 분류</span>}
+                </dd>
+              </div>
+            )}
           </dl>
           <div className="summary-card__actions">
             <button type="button" className="btn btn--accent" onClick={() => setMemoOpen(true)}>

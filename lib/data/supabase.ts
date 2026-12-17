@@ -1,7 +1,7 @@
 import "server-only";
 import { isAuthSessionMissingError, type User } from "@supabase/supabase-js";
 import { bidFromRow, prespecFromRow, profileFromJson } from "../db/mappers";
-import type { BidRow, PrespecRow } from "../db/types";
+import type { BidRow, Json, PrespecRow } from "../db/types";
 import { isBidId } from "../domain/ids";
 import { demoProfile } from "../demo";
 import { createClient, type ServerClient } from "../supabase/server";
@@ -20,13 +20,16 @@ import { CLOSED_GRACE_MS, LIST_LIMIT, WATCH_LOOKUP_MAX, type DataSource, type Vi
 // nothing here reads collection_runs.status ('warning' is not a success).
 
 // Columns the mappers read for a full notice. `raw` (the whole OpenAPI item)
-// stays in the database: it can be large and no page shows it. `extraction_meta`
-// is read for the detail page only (which attachments were read, and why not).
+// stays in the database: it can be large. Only its small swReasons list is read,
+// as `sw_reasons` (why the notice counts as SW work, lib/domain/sw-basis.ts).
+// `extraction_meta` is read for the detail page only (which attachments were
+// read, and why not).
+const SW_REASONS = "sw_reasons:raw->swReasons" as const;
 const BID_COLUMNS =
-  "id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,award_method,method,est_price,budget,base_price,lower_rate,tech_ratio,price_ratio,local_gov,posted_at,question_at,close_at,open_at,notice_kind,changed_at,change_reason,urgent,notice_url,attachments,keywords,summary,scope,requirements,requirements_status,competition,extraction_meta,collected_at";
+  `id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,award_method,method,est_price,budget,base_price,lower_rate,tech_ratio,price_ratio,local_gov,posted_at,question_at,close_at,open_at,notice_kind,changed_at,change_reason,urgent,notice_url,attachments,keywords,summary,scope,requirements,requirements_status,competition,extraction_meta,collected_at,${SW_REASONS}` as const;
 // What list cards, filters and the in-browser eligibility match read (see listBid).
 const LIST_COLUMNS =
-  "id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,method,est_price,local_gov,posted_at,close_at,open_at,notice_kind,changed_at,urgent,keywords,requirements,requirements_status,competition,collected_at";
+  `id,bid_no,bid_ord,title,agency,demand_agency,work_type,contract_method,method,est_price,local_gov,posted_at,close_at,open_at,notice_kind,changed_at,urgent,keywords,requirements,requirements_status,competition,collected_at,${SW_REASONS}` as const;
 // Enough to tell which 차수 of a 공고번호 is the newest and whether it is a 취소공고.
 const ORD_COLUMNS = "id,bid_no,bid_ord,notice_kind,close_at,open_at,collected_at";
 const PRESPEC_COLUMNS = "id,title,agency,est_price,posted_at,opinion_close_at,linked_bid_ids,spec_urls,keywords,collected_at";
@@ -59,8 +62,12 @@ const UNREAD_LIST: Omit<BidRow, ListColumns> = {
 };
 const UNREAD_PRESPEC: Pick<PrespecRow, UnreadPrespecColumns> = { is_sw: true, raw: {} };
 
-const toBid = (row: Omit<BidRow, UnreadBidColumns>) => bidFromRow({ ...row, ...UNREAD_BID });
-const toListBid = (row: Pick<BidRow, ListColumns>) => listBid(bidFromRow({ ...UNREAD_LIST, ...row }));
+/** The `sw_reasons` alias of raw->swReasons; the mappers read it back from `raw`. */
+type SwReasons = { sw_reasons?: Json };
+const toBid = ({ sw_reasons, ...row }: Omit<BidRow, UnreadBidColumns> & SwReasons) =>
+  bidFromRow({ ...row, ...UNREAD_BID, raw: { swReasons: sw_reasons ?? null } });
+const toListBid = ({ sw_reasons, ...row }: Pick<BidRow, ListColumns> & SwReasons) =>
+  listBid(bidFromRow({ ...UNREAD_LIST, ...row, raw: { swReasons: sw_reasons ?? null } }));
 const toPrespec = (row: Omit<PrespecRow, UnreadPrespecColumns>) => prespecFromRow({ ...row, ...UNREAD_PRESPEC });
 const toOrd = (row: OrdRow): LatestOrd => ({
   id: row.id,

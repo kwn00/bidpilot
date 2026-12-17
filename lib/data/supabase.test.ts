@@ -75,7 +75,9 @@ describe("createSupabaseSource", () => {
     for (let i = 1; i < bids.length; i++) expect(Date.parse(bids[i - 1]!.closeAt)).toBeLessThanOrEqual(Date.parse(bids[i]!.closeAt));
     const call = db.calls[0]!;
     expect(call.table).toBe("bids_current");
-    expect(call.columns).not.toMatch(/\braw\b|extraction_meta|summary|scope|attachments|notice_url|\*/);
+    // Of `raw` only the small swReasons list is read (why the notice counts as SW).
+    expect(call.columns).not.toMatch(/(?:^|,)raw(?:,|$)|extraction_meta|summary|scope|attachments|notice_url|\*/);
+    expect(call.columns.split(",")).toContain("sw_reasons:raw->swReasons");
     expect(call.columns).toMatch(/\brequirements\b/);
     expect(call.count).toBe("exact");
     // Open notices only: one that closed no page shows must not take a slot.
@@ -94,6 +96,21 @@ describe("createSupabaseSource", () => {
     const rows = manyRows(3, (i) => (i === 0 ? { close_at: inHours(-2) } : {}));
     const { bids } = await listWith(fakePostgrest({ tables: { bids_current: current(rows) } }));
     expect(bids.map((b) => b.id)).toEqual([rows[1]!.id, rows[2]!.id]);
+  });
+
+  it("reads the collector's SW reasons from raw into the list and the detail, and nothing else of raw", async () => {
+    const titleOnly = { ...bidRows[0]!, raw: { swReasons: ["공고명 '정보시스템'"], bidNtceNm: "원문 항목" } };
+    const plain = { ...bidRows[1]!, raw: { bidNtceNm: "원문 항목" } };
+    const rows = [titleOnly, plain];
+    const db = fakePostgrest({ tables: { bids_current: current(rows), bids: rows } });
+    createClient.mockResolvedValue(db.client);
+    const ds = (await createSupabaseSource())!;
+    const listed = (await ds.listBids()).bids;
+    expect(listed.find((b) => b.id === titleOnly.id)?.swReasons).toEqual(["공고명 '정보시스템'"]);
+    expect(listed.find((b) => b.id === plain.id)?.swReasons).toBeUndefined();
+    const detail = await ds.getBid(titleOnly.id);
+    expect(detail?.swReasons).toEqual(["공고명 '정보시스템'"]);
+    expect(JSON.stringify(detail)).not.toContain("원문 항목");
   });
 
   it("leaves rows the collector marked not-SW out of the feed, but still opens and resolves them by id", async () => {
@@ -320,7 +337,7 @@ describe("createSupabaseSource", () => {
     ]);
     expect(out[0]!.current).toMatchObject({ id: newer.id, ord: "001" });
     expect(inFilter(fake.calls[0]!, "id")).toEqual([b!.id, "R26BK99999999-000", a!.id]);
-    expect(fake.calls[0]!.columns).not.toMatch(/\braw\b|summary/);
+    expect(fake.calls[0]!.columns).not.toMatch(/(?:^|,)raw(?:,|$)|summary/);
     expect(inFilter(fake.calls[1]!, "bid_no")?.sort()).toEqual([a!.bid_no, b!.bid_no].sort());
     expect(fake.calls.slice(0, 2).every((c) => !c.filters.some((f) => f[1] === "is_sw"))).toBe(true);
     expect(await (await createSupabaseSource())!.getWatchedBids([])).toEqual([]);
@@ -342,7 +359,8 @@ describe("createSupabaseSource", () => {
     expect(fake.calls[0]!.filters).toContainEqual(["eq", "id", bidRows[0]!.id]);
     // The detail page shows which attachments were read; the OpenAPI item stays in the database.
     expect(fake.calls[0]!.columns).toMatch(/\bextraction_meta\b/);
-    expect(fake.calls[0]!.columns).not.toMatch(/\braw\b|\*/);
+    expect(fake.calls[0]!.columns).not.toMatch(/(?:^|,)raw(?:,|$)|\*/);
+    expect(String(fake.calls[0]!.columns).split(",")).toContain("sw_reasons:raw->swReasons");
     // A notice later found not to be SW still opens by id.
     expect(fake.calls[0]!.filters.some((f) => f[1] === "is_sw")).toBe(false);
     expect(await ds.getBid("")).toBeNull();

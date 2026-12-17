@@ -215,6 +215,7 @@ export function bidFromRow(row: BidRow): Bid {
   const kind = row.notice_kind ?? "";
   const amended = Boolean(row.changed_at) || /변경|정정/.test(kind);
   const demandAgency = str(row.demand_agency);
+  const swReasons = swReasonsOf(row.raw);
   return {
     id: row.id,
     source: "live",
@@ -249,7 +250,15 @@ export function bidFromRow(row: BidRow): Bid {
     requirements: parseRequirements(row.requirements),
     requirementsStatus: STATUSES.includes(row.requirements_status) ? row.requirements_status : "pending",
     competition: parseCompetition(row.competition),
+    ...(swReasons ? { swReasons } : {}),
   };
+}
+
+/** raw.swReasons (the collector's SW reasons), or undefined when the row has none. */
+function swReasonsOf(raw: unknown): string[] | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const reasons = strings((raw as { swReasons?: unknown }).swReasons);
+  return reasons.length > 0 ? reasons : undefined;
 }
 
 /**
