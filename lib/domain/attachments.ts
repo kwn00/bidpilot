@@ -28,16 +28,27 @@ export function describeFile(f: FileRecord): Pick<AttachmentRead, "state" | "rea
     case "skipped": {
       const cap = /공고당 최대 (\d+)개/.exec(error);
       if (cap) return { state: "unread", reason: `공고당 ${cap[1]}개까지만 읽어서 건너뜀` };
-      if (/압축/.test(error)) return { state: "unread", reason: "압축 파일은 자동으로 읽지 않음" };
       const ext = /\.([A-Za-z0-9]{1,6})\)/.exec(error)?.[1];
+      if (/압축/.test(error)) {
+        // .zip was skipped only before archives were opened (lib/extract parseArchive).
+        if (!ext || ext.toLowerCase() === "zip") return { state: "unread", reason: "압축 파일을 열지 않음" };
+        return { state: "unread", reason: `${ext.toUpperCase()} 압축 파일은 자동으로 읽지 않음` };
+      }
       return { state: "unread", reason: ext ? `${ext.toUpperCase()} 파일은 자동으로 읽지 않음` : "이 형식은 자동으로 읽지 않음" };
     }
     case "unsupported":
+      if (/^압축 파일 안 문서/.test(error)) {
+        return { state: "unread", reason: /스캔/.test(error) ? "압축 파일 안 문서가 스캔한 이미지라 읽지 못함" : "압축 파일 안 문서를 읽지 못함" };
+      }
       if (/스캔/.test(error)) return { state: "unread", reason: "스캔한 이미지 문서라 글자를 읽지 못함" };
       if (/암호/.test(error)) return { state: "unread", reason: "암호가 걸린 문서라 읽지 못함" };
       if (/쪽수/.test(error)) return { state: "unread", reason: "쪽수가 너무 많아 읽지 않음" };
       if (/Office/.test(error)) return { state: "unread", reason: "엑셀·워드 문서는 자동으로 읽지 않음" };
-      if (/압축|ZIP/.test(error)) return { state: "unread", reason: "압축 파일은 자동으로 읽지 않음" };
+      if (/Excel|PowerPoint/.test(error)) return { state: "unread", reason: "엑셀·파워포인트 문서는 자동으로 읽지 않음" };
+      if (/압축 파일 안에 읽을 수 있는 문서가 없음/.test(error)) return { state: "unread", reason: "압축 파일 안에 읽을 수 있는 문서가 없음" };
+      if (/압축 파일 안 파일이 너무 많음/.test(error)) return { state: "unread", reason: "압축 파일 안 파일이 너무 많아 열지 않음" };
+      if (/ZIP을 열지 못함/.test(error)) return { state: "unread", reason: "압축 파일을 열지 못함" };
+      if (/압축|ZIP/.test(error)) return { state: "unread", reason: "압축 파일을 열지 않음" };
       if (/HWP 3\.0/.test(error)) return { state: "unread", reason: "옛 HWP(3.0) 문서라 읽지 못함" };
       if (/본문이 없음/.test(error)) return { state: "unread", reason: "읽을 수 있는 본문이 없음" };
       return { state: "unread", reason: "파일 형식을 읽지 못함" };

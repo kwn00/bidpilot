@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
-import { hwpxSectionText, parseDocument, sniff } from "./parse";
+import { decodeZipName, hwpxSectionText, MAX_ARCHIVE_DOCS, parseDocument, sniff } from "./parse";
 import { makeHwpx, makePdf, owpmlSection } from "./__fixtures__/build";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url))));
@@ -91,15 +91,115 @@ describe("HWPX", () => {
     expect(r).toMatchObject({ ok: false, status: "unsupported", kind: "hwpx" });
   });
 
-  it("does not read other ZIP files", async () => {
-    const office = new JSZip();
-    office.file("word/document.xml", "<w:document/>");
-    const docx = await office.generateAsync({ type: "uint8array" });
-    expect(await parseDocument(docx)).toMatchObject({ ok: false, status: "unsupported", error: "MS Office 문서는 읽지 않음" });
+  it("does not read Excel or PowerPoint files", async () => {
+    const xlsx = new JSZip();
+    xlsx.file("xl/workbook.xml", "<workbook/>");
+    expect(await parseDocument(await xlsx.generateAsync({ type: "uint8array" }))).toMatchObject({
+      ok: false,
+      status: "unsupported",
+      error: "Excel·PowerPoint 문서는 읽지 않음",
+    });
+  });
+});
 
-    const archive = new JSZip();
-    archive.file("입찰공고문.hwp", "x");
-    expect(await parseDocument(await archive.generateAsync({ type: "uint8array" }))).toMatchObject({ ok: false, status: "unsupported" });
+describe("DOCX", () => {
+  it("reads paragraphs and table rows of word/document.xml", async () => {
+    const docx = new JSZip();
+    docx.file(
+      "word/document.xml",
+      `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+        `<w:p><w:r><w:t>제3조(입찰참가자격) 소프트웨어사업자</w:t></w:r><w:r><w:t xml:space="preserve"> 등록 업체</w:t></w:r></w:p>` +
+        `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>구분</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>업종코드 1468</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+        `<w:p><w:r><w:t>중소기업자만 참가할 수 있습니다.</w:t></w:r></w:p>` +
+        `</w:body></w:document>`,
+    );
+    const r = await parseDocument(await docx.generateAsync({ type: "uint8array" }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.kind).toBe("docx");
+    expect(r.text).toContain("제3조(입찰참가자격) 소프트웨어사업자 등록 업체");
+    expect(r.text).toContain("업종코드 1468");
+    expect(r.text).toContain("중소기업자만 참가할 수 있습니다.");
+  });
+});
+
+describe("ZIP archives", () => {
+  const notice = () => makeHwpx([owpmlSection(["제1조 입찰공고 본문입니다. 소프트웨어사업자(업종코드 1468)만 참가할 수 있습니다."])]);
+  const pledge = () => makePdf([["Integrity pledge boilerplate text for every bidder in this notice."]]);
+
+  it("reads the documents inside, best name first, each under its file name", async () => {
+    const zip = new JSZip();
+    zip.file("첨부/청렴계약 이행각서.pdf", pledge());
+    zip.file("첨부/입찰공고문.hwpx", await notice());
+    zip.file("첨부/산출내역서.xlsx", "not read");
+    zip.file("__MACOSX/첨부/._입찰공고문.hwpx", "resource fork");
+    const r = await parseDocument(await zip.generateAsync({ type: "uint8array" }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.kind).toBe("zip");
+    const at = (s: string) => r.text.indexOf(s);
+    expect(at("〔압축 파일 안: 입찰공고문.hwpx〕")).toBe(0);
+    expect(r.text).toContain("업종코드 1468");
+    expect(at("〔압축 파일 안: 청렴계약 이행각서.pdf〕")).toBeGreaterThan(at("업종코드 1468"));
+    expect(r.text).not.toContain("resource fork");
+    expect(r.text).not.toContain("not read");
+  });
+
+  it(`reads at most ${MAX_ARCHIVE_DOCS} documents`, async () => {
+    const zip = new JSZip();
+    for (let i = 1; i <= MAX_ARCHIVE_DOCS + 2; i++) zip.file(`참고자료${i}.pdf`, makePdf([[`Reference document number ${i} with enough text to read.`]]));
+    const r = await parseDocument(await zip.generateAsync({ type: "uint8array" }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.text.match(/〔압축 파일 안: /g)).toHaveLength(MAX_ARCHIVE_DOCS);
+    expect(r.text).toContain("참고자료1.pdf");
+    expect(r.text).not.toContain(`참고자료${MAX_ARCHIVE_DOCS + 1}.pdf`);
+  });
+
+  it("decodes CP949 file names written without the UTF-8 flag", () => {
+    // "공고문" in CP949 (EUC-KR).
+    expect(decodeZipName([0xb0, 0xf8, 0xb0, 0xed, 0xb9, 0xae])).toBe("공고문");
+    expect(decodeZipName(Array.from(new TextEncoder().encode("공고문.pdf")))).toBe("공고문.pdf");
+  });
+
+  it("does not open an archive inside the archive", async () => {
+    const inner = new JSZip();
+    inner.file("입찰공고문.hwpx", await notice());
+    const outer = new JSZip();
+    outer.file("묶음.zip", await inner.generateAsync({ type: "uint8array" }));
+    expect(await parseDocument(await outer.generateAsync({ type: "uint8array" }))).toMatchObject({
+      ok: false,
+      status: "unsupported",
+      error: "압축 파일 안에 읽을 수 있는 문서가 없음",
+    });
+    const disguised = new JSZip();
+    disguised.file("입찰공고문.pdf", await inner.generateAsync({ type: "uint8array" }));
+    expect(await parseDocument(await disguised.generateAsync({ type: "uint8array" }))).toMatchObject({
+      ok: false,
+      status: "unsupported",
+      error: expect.stringContaining("압축 파일 안의 압축 파일은 열지 않음"),
+    });
+  });
+
+  it("says why when nothing inside could be read", async () => {
+    const zip = new JSZip();
+    zip.file("입찰공고문.hwp", "x");
+    expect(await parseDocument(await zip.generateAsync({ type: "uint8array" }))).toMatchObject({
+      ok: false,
+      status: "unsupported",
+      kind: "zip",
+      error: expect.stringMatching(/^압축 파일 안 문서를 읽지 못함\(입찰공고문\.hwp: /),
+    });
+  });
+
+  it("refuses an archive listing too many files", async () => {
+    const zip = new JSZip();
+    for (let i = 0; i < 301; i++) zip.file(`f${i}.txt`, "");
+    expect(await parseDocument(await zip.generateAsync({ type: "uint8array" }))).toMatchObject({
+      ok: false,
+      status: "unsupported",
+      error: "압축 파일 안 파일이 너무 많음(301개)",
+    });
   });
 });
 

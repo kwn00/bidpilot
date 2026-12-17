@@ -290,7 +290,7 @@ describe("parseAttachmentReads (bids.extraction_meta.files)", () => {
     expect(parseAttachmentReads(meta)).toEqual([
       { name: "공고문.pdf", url: "https://www.g2b.go.kr/f/1", state: "read" },
       { name: "규격서.pdf", url: "https://www.g2b.go.kr/f/2", state: "unread", reason: "스캔한 이미지 문서라 글자를 읽지 못함" },
-      { name: "첨부.zip", state: "unread", reason: "압축 파일은 자동으로 읽지 않음" },
+      { name: "첨부.zip", state: "unread", reason: "압축 파일을 열지 않음" },
     ]);
     expect(bidFromRow(row({ extraction_meta: meta })).attachmentReads).toHaveLength(3);
   });

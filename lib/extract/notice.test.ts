@@ -120,7 +120,7 @@ describe("extractNotice", () => {
     expect(offline.status).toBe("failed");
     expect(offline.meta.files.every((f) => f.error === "HTTP 503")).toBe(true);
 
-    const zipOnly = await extractNotice(row({ attachments: toJson([{ name: "첨부.zip", url: "https://www.g2b.go.kr/z" }]) }), deps({ claude }));
+    const zipOnly = await extractNotice(row({ attachments: toJson([{ name: "첨부.7z", url: "https://www.g2b.go.kr/z" }]) }), deps({ claude }));
     expect(zipOnly.status).toBe("unsupported");
     expect(claude).not.toHaveBeenCalled();
   });

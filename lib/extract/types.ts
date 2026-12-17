@@ -2,13 +2,16 @@
 
 import type { ExtractionMeta } from "../db/types";
 
-/** Document formats we can read. */
-export type DocKind = "pdf" | "hwpx" | "hwp";
+/**
+ * Document formats we can read. `zip` is an archive whose PDF / HWP / HWPX /
+ * DOCX files were read (see parseArchive in parse.ts).
+ */
+export type DocKind = "pdf" | "hwpx" | "hwp" | "docx" | "zip";
 
 /**
  * What happened to one attachment.
  * - `ok`: text extracted
- * - `skipped`: not downloaded (not selected, or a format we never read, like .zip or .xlsx)
+ * - `skipped`: not downloaded (not selected, or a format we never read, like .xlsx or .7z)
  * - `unsupported`: downloaded but the format or file cannot be read (scanned PDF, 배포용 HWP, ...)
  * - `failed`: download or parsing failed in a way a later retry may fix (timeout, HTTP 5xx)
  * - `blocked`: the URL is not an allowed 나라장터 attachment address
