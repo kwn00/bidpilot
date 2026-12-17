@@ -183,6 +183,7 @@ select requirements_status, count(*) from public.bids group by 1;
 | `bids`에 낙찰하한율, 배정예산, 변경일시, 공고 종류, 사전규격 번호가 비어 있음 | 해당 필드 이름이 다름 | `bids.raw`(API 원본 응답)에서 실제 필드 이름을 찾아 `BID_FIELDS`를 고칩니다 |
 | `경고:` 뒤에 `getBidPblancListInfoLicenseLimit 기간 조회 실패` 또는 `…PrtcptPsblRgn 기간 조회 실패` | 면허제한·참가지역의 기간 조회가 거부됨 | 동작에는 문제없습니다. 공고마다 따로 조회하며 한 번에 최대 40건으로 제한됩니다. 활용가이드에서 `RANGE_INQRY_DIV`를 확인합니다 |
 | 공고의 첨부 목록이 비어 있음 | 첨부파일 오퍼레이션이나 필드 이름이 다름 | `OPS.bidAttachments`, `ATTACHMENT_FIELDS`를 확인합니다 |
+| 로그의 `기초금액 failed`, 또는 마감 직전 적격심사 공고의 `base_price`가 계속 비어 있음 | 기초금액 오퍼레이션이나 필드 이름이 다름 | `OPS.bidBasisAmountServc`, `BASIS_FIELDS`(`bssamt`)를 확인합니다. 실패해도 목록 수집에는 영향이 없고, 계산기는 추정가격 × 1.1로 가정합니다 |
 | `extraction_meta.last_error`에 `허용하지 않는 호스트(...)` | 첨부가 다른 도메인에서 내려옴 | 공식 도메인인지 확인한 뒤 3장의 `BIDPILOT_ATTACHMENT_HOSTS`에 추가합니다 |
 
 **2026-12-13 공공데이터포털 공식 페이지로 확인한 것**: 입찰공고정보서비스(15129394) End Point `https://apis.data.go.kr/1230000/ad/BidPublicInfoService02`(수정일 2026-11-10), 상세기능 29개 중 첨부파일정보조회·면허제한정보조회·참가가능지역정보조회·용역조회, 2026-11-10부터 모든 오퍼레이션 조회기간 7일, 개발계정 트래픽 1,000, 게이트웨이 오류 코드표(01, 04, 05, 10, 12, 20, 22, 23, 29, 30, 31). 사전규격정보서비스(15129437)는 주소가 `.../ao/HrcspSsstndrdInfoService`(02 없음)이고 마지막 수정일이 2026-08-10이라 이번 개편 대상이 아닙니다. 공식 페이지에는 오퍼레이션 이름(끝의 `02`)과 응답 필드가 나오지 않아, 이 부분은 첫 운영 수집과 2차 자료로 확인했습니다.
@@ -198,6 +199,7 @@ select requirements_status, count(*) from public.bids group by 1;
 | 위치 | 내용 |
 | --- | --- |
 | `spec.ts` `ATTACHMENT_PARAMS` | 첨부파일 오퍼레이션의 업무구분코드 `bsnsDivCd=5`(용역). 2차 자료에 필수라고 나와 있어 보냄. 필요 없는 오퍼레이션이면 무시됨 |
+| `spec.ts` `OPS.bidBasisAmountServc`, `BASIS_FIELDS` | 용역 기초금액조회 오퍼레이션 이름과 기초금액 필드(`bssamt`). 2차 자료(개발자 저장소 2곳)로만 확인, 운영 키로 아직 받아 본 적 없음 |
 | `spec.ts` `RESULT_CODES` | 공식 오류 코드표에 없는 코드 02, 06, 08, 11, 21, 32, 33 |
 | `spec.ts` `LICENSE_FIELDS` | 제한그룹(서로 다른 그룹은 "또는") 의미. 운영 데이터와 어긋나지 않지만 공식 근거가 없음 |
 | `spec.ts` `ATTACHMENT_FIELDS` | 첨부파일 행 필드 이름 후보. 운영에서 첨부 행을 아직 한 번도 받지 못함 |

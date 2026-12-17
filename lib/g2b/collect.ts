@@ -20,7 +20,8 @@ import "server-only";
 //      started only inside the soft budget (`budgetMs`, default 200 s)
 //   4. second write with what the lookups found (stored rows are read again
 //      first, so an extraction that finished meanwhile is merged, not lost)
-//   5. 사전규격, links, and once per KST day prune_closed_raw(90)
+//   5. 사전규격, links, 기초금액 of open 적격심사 notices (base-price.ts), and
+//      once per KST day prune_closed_raw(90)
 // Every API request also stops at the hard deadline (`deadlineMs`, default
 // 240 s): none is sent after it and one in flight is aborted, so the run rows
 // are closed well before the 300 s function limit. Rows a killed run left
@@ -53,6 +54,7 @@ import "server-only";
 //                   공고번호, then notices whose title does not rule SW out (면허제한 only)
 //   첨부 (v1.3)     ≤ 40, only for notices without URLs
 //   사전규격        2 tracks × 1 ≈ 2
+//   기초금액        ≤ BASE_PRICE_LOOKUP_CAP (30), open 적격심사 SW notices without one
 // ≈ 50 per operation per run at most; 4 runs a day ≤ 200 per operation, far
 // below 1,000 per operation per day. If the API only takes 100 rows per page,
 // a range call is capped at ELIGIBILITY_MAX_PAGES (60): ≤ 100 per operation
@@ -80,6 +82,7 @@ import {
   type NoticeFacts,
   type NormalizedBid,
 } from "./normalize";
+import { fillBasePrices, type BasePriceMode } from "./base-price";
 import { normalizePrespec, type NormalizedPrespec, type PrespecWrite } from "./prespec";
 import {
   ATTACHMENT_FIELDS,
@@ -147,7 +150,9 @@ export interface CollectSummary {
   durationMs: number;
   variants: { bids: string | null; prespecs: string | null };
   steps: StepSummary[];
-  lookups: { license: LookupMode; region: LookupMode; attachments: LookupMode };
+  lookups: { license: LookupMode; region: LookupMode; attachments: LookupMode; basePrice: BasePriceMode };
+  /** Notices whose 기초금액 this run stored (base-price.ts). */
+  basePricesFilled: number;
   linkedPrespecs: number;
   /** Rows prune_closed_raw() cleared, or null when it did not run in this run. */
   pruned: number | null;
@@ -550,7 +555,8 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     dryRun,
     startedAt: new Date(startedMs).toISOString(),
     variants: { bids: null as string | null, prespecs: null as string | null },
-    lookups: { license: "skipped" as LookupMode, region: "skipped" as LookupMode, attachments: "skipped" as LookupMode },
+    lookups: { license: "skipped" as LookupMode, region: "skipped" as LookupMode, attachments: "skipped" as LookupMode, basePrice: "skipped" as BasePriceMode },
+    basePricesFilled: 0,
     linkedPrespecs: 0,
     pruned: null as number | null,
   };
@@ -772,7 +778,7 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       return ok > 0 ? "per-notice" : "failed";
     })();
 
-    base.lookups = { license: license.mode, region: region.mode, attachments: attachmentMode };
+    base.lookups = { ...base.lookups, license: license.mode, region: region.mode, attachments: attachmentMode };
     for (const t of tracks) {
       for (const w of [license.warning, region.warning]) if (w) steps[t].warnings.push(w);
     }
@@ -892,7 +898,14 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       }
     }
 
-    // 8. Retention, once per KST day.
+    // 8. 기초금액 of open 적격심사 notices that have none yet (base-price.ts).
+    if (db && !overBudget()) {
+      const bp = await fillBasePrices({ db, client, now, secret, stopEarly: overBudget, log });
+      base.lookups = { ...base.lookups, basePrice: bp.mode };
+      base.basePricesFilled = bp.filled;
+    }
+
+    // 9. Retention, once per KST day.
     if (db && Date.now() < deadline) base.pruned = await pruneOncePerDay(db, now, log);
 
     const bidSteps = [steps.registered, steps.changed];
@@ -951,7 +964,7 @@ export function describeSummary(s: CollectSummary): string {
   const warning = s.steps.flatMap((st) => (st.status === "warning" ? st.warnings : []))[0];
   return (
     `${s.status}${s.dryRun ? " (dry run)" : ""} in ${Math.round(s.durationMs / 1000)}s — ${steps} (fetched/kept/upserted)` +
-    ` — 면허 ${s.lookups.license}, 지역 ${s.lookups.region}, 첨부 ${s.lookups.attachments}` +
+    ` — 면허 ${s.lookups.license}, 지역 ${s.lookups.region}, 첨부 ${s.lookups.attachments}, 기초금액 ${s.lookups.basePrice} (${s.basePricesFilled})` +
     ` — api ${s.variants.bids ?? "-"}/${s.variants.prespecs ?? "-"}, ${s.requests.total} requests, links ${s.linkedPrespecs}` +
     (s.pruned !== null ? `, pruned ${s.pruned}` : "") +
     (warning ? ` — ${warning}` : "")

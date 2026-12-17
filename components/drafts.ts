@@ -101,7 +101,7 @@ export function templateDraft(m: MatchResult, profile: Profile): string {
       ``,
       `### 투찰 메모`,
       base
-        ? `- 기초금액 ${formatWon(base.value)}${base.assumed ? `(미수집, 추정가격 × 1.1로 가정)` : ""}, 낙찰하한율 ${rate.toFixed(3)}%${bid.lowerRate === undefined ? "(공고에 없어 가정)" : ""}`
+        ? `- 기초금액 ${formatWon(base.value)}${base.assumed ? `(미확인, 추정가격 × 1.1로 가정)` : ""}, 낙찰하한율 ${rate.toFixed(3)}%${bid.lowerRate === undefined ? "(공고에 없어 가정)" : ""}`
         : `- 기초금액 ${TODO}: 공고 후 나라장터에서 공개 여부 확인`,
       band ? `- 낙찰하한가 범위 ${formatWon(band.floorMin)} ~ ${formatWon(band.floorMax)}` : `- 낙찰하한가 범위: 기초금액 공개 후 계산`,
       schedule,

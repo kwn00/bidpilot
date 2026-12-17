@@ -65,6 +65,13 @@
 //      (1 물품, 5 용역); the 02 change came with data.go.kr notice
 //      NOTICE_0000000005128 of 2026-11-03, and the old URL stops 90 days after it
 //      (about 2027-02-01). The notice itself could not be read from here.
+// [S8] Secondary sources read 2026-12-17: npm @opendata-kr/narajangteo-bid-mcp@0.6.0
+//      (src/api/endpoints.ts: 용역 기초금액 operation getBidPblancListInfoServcBsisAmount
+//      on BidPublicInfoService; src/tools/basisAmount.ts: called with inqryDiv=2 and
+//      bidNtceNo only; src/api/schema.ts: row fields bidNtceNo, bidNtceOrd, bssamt,
+//      rsrvtnPrceRngBgnRate, rsrvtnPrceRngEndRate, bssamtOpenDt) and the JinhyeokKo/bid-mcp
+//      README (getBidPblancListInfoServcBsisAmount02, "용역 기초금액조회", field bssamt).
+//      Not yet seen answering from the production key.
 // [M]  Field names remembered from the pre-2025 BidPublicInfoService04 용역
 //      response. Likely unchanged, not checked against the current service.
 // [T]  The task brief for this collector (owner's notes).
@@ -128,6 +135,11 @@ export const OPS = {
   bidRegion: "getBidPblancListInfoPrtcptPsblRgn",
   /** 첨부파일정보조회, split out of the list in v1.3 [O1][S5][L1]. Only called on the v1.3 address. */
   bidAttachments: "getBidPblancListInfoAtchFileInfo",
+  /**
+   * 용역 기초금액조회 [S8]. UNVERIFIED: secondary sources only. Asked per notice
+   * (inqryDiv=2, bidNtceNo) for open 적격심사 SW notices without a 기초금액 (base-price.ts).
+   */
+  bidBasisAmountServc: "getBidPblancListInfoServcBsisAmount",
   /** 용역 사전규격 목록 [S3] */
   prespecListServc: "getPublicPrcureThngInfoServc",
 } as const;
@@ -306,6 +318,20 @@ export const ATTACHMENT_FIELDS = {
   name: ["atchFileNm", "fileNm", "ntceSpecFileNm"],
   url: ["atchFileUrl", "fileUrl", "ntceSpecDocUrl"],
 } as const;
+
+/** 기초금액 row fields (용역) [S8]. UNVERIFIED: secondary sources only. */
+export const BASIS_FIELDS = {
+  no: "bidNtceNo",
+  ord: "bidNtceOrd",
+  /** 기초금액 (원, 부가세 포함) */
+  amount: "bssamt",
+  /** 예비가격 범위 시작·끝 (%, e.g. -2 / +2). Read for the log only; not stored yet. */
+  rangeBegin: "rsrvtnPrceRngBgnRate",
+  rangeEnd: "rsrvtnPrceRngEndRate",
+} as const;
+
+/** Per-notice 기초금액 lookups per collect run (4 runs a day ≤ 120 of the 1,000 daily requests). */
+export const BASE_PRICE_LOOKUP_CAP = 30;
 
 /** 사전규격 (용역) item fields [S3]. */
 export const PRESPEC_FIELDS = {

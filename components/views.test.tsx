@@ -120,8 +120,8 @@ describe("BidDetail with live-shaped notices", () => {
     noJunk(html);
     expect(html).toContain("투찰 구간 계산기");
     expect(html).toContain("추정가격 × 1.1");
-    // 기초금액 is not collected: never claim it is merely unpublished.
-    expect(html).toContain("기초금액은 아직 수집하지 않아");
+    // Not stored yet: unpublished, or not fetched yet. The note covers both.
+    expect(html).toContain("기초금액을 아직 받아 오지 못해");
     expect(text(html)).toContain("기초금액(가정)");
     expect(text(html)).toContain("낙찰하한율(가정)");
     expect(html).toContain("공고 데이터에 낙찰하한율이 없어");
@@ -646,7 +646,7 @@ describe("drafts on live-shaped notices", () => {
   it("marks assumed 기초금액, 낙찰하한율 and 배점 as assumed, and the notice's 배점 as given", () => {
     const qual = matchBid(liveBid({ method: "qualification", estPrice: 90_000_000 }), profile, NOW);
     const memo = templateDraft(qual, profile);
-    expect(memo).toContain("(미수집, 추정가격 × 1.1로 가정)");
+    expect(memo).toContain("(미확인, 추정가격 × 1.1로 가정)");
     expect(memo).toContain("(공고에 없어 가정)");
     expect(templateDraft(matchBid(liveBid({ method: "qualification", estPrice: 90_000_000, lowerRate: 87.745 }), profile, NOW), profile)).not.toContain(
       "(공고에 없어 가정)",

@@ -81,7 +81,7 @@ describe("runCollect (dry run, fake API)", () => {
     expect(perNotice.map((c) => [c.operation, c.params.bidNtceNo, c.params.bidNtceOrd])).toEqual([
       [OPS.bidLicenseLimit, "R26BK90000505", "000"],
     ]);
-    expect(s.lookups).toEqual({ license: "range+per-notice", region: "range", attachments: "per-notice" });
+    expect(s.lookups).toEqual({ license: "range+per-notice", region: "range", attachments: "per-notice", basePrice: "skipped" });
     // v1.3: notices without attachment URLs are looked up one by one (the 협상 one has URLs).
     const attach = calls.filter((c) => c.operation === OPS.bidAttachments).map((c) => c.params.bidNtceNo);
     expect(attach.sort()).toEqual(["R26BK90000202", "R26BK90000404", "R26BK90000505"]);
