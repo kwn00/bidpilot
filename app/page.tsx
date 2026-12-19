@@ -1,4 +1,5 @@
 import { getDataSource, listBidsOrNull } from "@/lib/data";
+import { packBids } from "@/lib/data/wire";
 import { TodayView } from "@/components/TodayView";
 import { LoadFailed } from "@/components/LoadFailed";
 
@@ -34,6 +35,6 @@ export default async function TodayPage() {
   // The callout names how many notices arrived: LIST_LIMIT, or fewer when the
   // Supabase API's Max rows is set lower.
   return (
-    <TodayView bids={bids} prespecs={rail} now={now.toISOString()} truncatedAt={truncated ? bids.length : undefined} />
+    <TodayView bids={packBids(bids)} prespecs={rail} now={now.toISOString()} truncatedAt={truncated ? bids.length : undefined} />
   );
 }

@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Building2, Cloud, HardDrive, Loader2, Plus, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
-import type { Bid, CompanySize, LicenseHolding, Profile, WorkRecord } from "@/lib/domain/types";
+import { unpackBids, type PackedBid } from "@/lib/data/wire";
+import type { CompanySize, LicenseHolding, Profile, WorkRecord } from "@/lib/domain/types";
 import {
   CREDIT_GRADES,
   DECLARATIONS,
@@ -120,7 +121,8 @@ export function CompanyForm({
   knownLicenses,
   knownDpProducts,
 }: {
-  bids: Bid[];
+  /** The open notices, packed for the trip from the server (lib/data/wire.ts). */
+  bids: PackedBid[];
   /** The notices could not be read: the preview says so instead of judging none. */
   bidsFailed?: boolean;
   /** The server's clock (ISO), so the server HTML and hydration judge the same day. */
@@ -158,7 +160,8 @@ export function CompanyForm({
   // checks turn at KST midnight, and the server HTML must match hydration.
   const nowMs = Date.parse(now);
   const at = useMemo(() => new Date(nowMs), [nowMs]);
-  const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
+  const all = useMemo(() => unpackBids(bids), [bids]);
+  const open = useMemo(() => all.filter((b) => Date.parse(b.closeAt) >= nowMs), [all, nowMs]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(base);
   // 저장 전: what the feed shows now (the demo company with every declaration confirmed).
   const before = useMemo(() => verdictCounts(matchAll(open, ws.profile, at)), [open, ws.profile, at]);

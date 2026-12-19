@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Bid } from "../domain/types";
+import type { Bid, Profile, Requirement } from "../domain/types";
+import { matchBid } from "../domain/match";
 import { getDemoData } from "../demo";
 import { latestByNo, listBid, openBids, resolveWatched, uniqueIds } from "./open-bids";
 import { LIST_LIMIT } from "./source";
@@ -103,14 +104,42 @@ describe("listBid", () => {
   it("keeps what cards and the engine read, and drops the rest", () => {
     const slim = listBid(demo);
     expect(slim).toMatchObject({ id: "b01", title: demo.title, closeAt: demo.closeAt, keywords: demo.keywords });
-    expect(slim.requirements.map((r) => r.rule)).toEqual(demo.requirements.map((r) => r.rule));
+    // A 확인필요 reason is the note of a 확인필요 check, which list cards never show.
+    const noReason = (r: Requirement["rule"]) => (r.type === "manual" || r.type === "licenseCheck" ? { ...r, reason: "" } : r);
+    expect(slim.requirements.map((r) => r.rule)).toEqual(demo.requirements.map((r) => noReason(r.rule)));
     expect(slim.competition).toEqual({ incumbent: demo.competition.incumbent });
     expect(slim.summary).toBe("");
     expect(slim.ratio).toBeUndefined();
-    // Only the 업종 quote is read by the engine (its 미충족 note).
-    expect(slim.requirements.find((r) => r.rule.type === "license")!.source.quote).not.toBe("");
-    expect(slim.requirements.filter((r) => r.rule.type !== "license").every((r) => r.source.quote === "")).toBe(true);
+    // The engine reads the 업종 quote (its 미충족 note) and the 실적 quote; no other quote.
+    const quoted = (r: Requirement) => r.rule.type === "license" || r.rule.type === "record";
+    expect(slim.requirements.filter(quoted).every((r) => r.source.quote !== "")).toBe(true);
+    expect(slim.requirements.filter((r) => !quoted(r)).every((r) => r.source.quote === "")).toBe(true);
     expect(listBid(slim)).toEqual(slim);
+  });
+
+  it("judges a 실적 condition from its quote, as the detail page does", () => {
+    const data = getDemoData(NOW);
+    const year = Number(NOW.toISOString().slice(0, 4));
+    const profile: Profile = {
+      ...data.profile,
+      records: [{ id: "r1", title: "민원 시스템 구축", agency: "가상기관", amount: 500_000_000, year: year - 1, keywords: ["민원"] }],
+    };
+    const full: Bid = {
+      ...bid("A", "000"),
+      requirements: [
+        {
+          id: "record",
+          title: "수행 실적",
+          rule: { type: "record", keywords: ["민원"], minAmount: 100_000_000, withinYears: 5 },
+          source: { kind: "attachment", label: "입찰공고문", quote: "최근 5년 이내 민원 시스템 구축 실적 1건 이상" },
+        },
+      ],
+    };
+    const status = (b: Bid) => matchBid(b, profile, NOW).checks.find((c) => c.requirement.id === "record")!.status;
+    // The quote names the field the record is in, so the record counts (without
+    // the quote the list said 확인필요 while the detail page said 충족).
+    expect(status(full)).toBe("pass");
+    expect(status(listBid(full))).toBe(status(full));
   });
 
   it("leaves unset optional fields out instead of writing undefined", () => {
