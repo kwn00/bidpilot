@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { packBids } from "@/lib/data/wire";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import type { Bid, MatchResult } from "@/lib/domain/types";
@@ -166,7 +167,7 @@ describe("TodayView with many notices", () => {
     const bids = Array.from({ length: 75 }, (_, i) =>
       listBid(liveBid({ id: `R26BK0${1000 + i}-000`, no: `R26BK0${1000 + i}`, title: `가상 공고 ${i}` })),
     );
-    const html = renderToString(wrap(<TodayView bids={bids} prespecs={[]} now={NOW.toISOString()} />));
+    const html = renderToString(wrap(<TodayView bids={packBids(bids)} prespecs={[]} now={NOW.toISOString()} />));
     noJunk(html);
     expect(html.match(/class="bid-card /g)?.length).toBe(30);
     expect(html).toContain("건 더 보기");
@@ -177,9 +178,9 @@ describe("TodayView with many notices", () => {
   });
 
   it("says plainly when the list was cut at the limit", () => {
-    const html = renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} truncatedAt={1000} />));
+    const html = renderToString(wrap(<TodayView bids={packBids([listBid(liveBid())])} prespecs={[]} now={NOW.toISOString()} truncatedAt={1000} />));
     expect(html).toContain("마감이 가까운 <!-- -->1,000<!-- -->건만 불러왔어요");
-    expect(renderToString(wrap(<TodayView bids={[listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} />))).not.toContain("건만 불러왔어요");
+    expect(renderToString(wrap(<TodayView bids={packBids([listBid(liveBid())])} prespecs={[]} now={NOW.toISOString()} />))).not.toContain("건만 불러왔어요");
   });
 
   it("counts notices new since the last business day began, not counting excluded ones", () => {
@@ -192,7 +193,7 @@ describe("TodayView with many notices", () => {
       at("1003", "2026-11-29T14:59:00Z"), // Sunday 23:59 KST: before the window
       at("1004", "2026-11-30T05:00:00Z", "가상시 하드웨어 유지관리"), // hidden by the demo's 제외 키워드
     ];
-    const html = text(renderToString(wrap(<TodayView bids={bids} prespecs={[]} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids(bids)} prespecs={[]} now={NOW.toISOString()} />)));
     expect(html).toContain("진행 중인 SW 공고 3건을");
     expect(html).toContain("지난 영업일 이후 새로 올라온 공고는 2건입니다.");
     expect(html).not.toContain("오늘 새로 올라온");
@@ -206,14 +207,14 @@ describe("TodayView with many notices", () => {
       ready("2001", "2026-12-07T09:00:00Z"), // Monday 18:00 KST: the 5th business day
       ready("2002", "2026-12-08T01:00:00Z"), // Tuesday 12-08: within 7 days, past 5 business days
     ];
-    const html = text(renderToString(wrap(<TodayView bids={bids} prespecs={[]} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids(bids)} prespecs={[]} now={NOW.toISOString()} />)));
     expect(html).toContain("참여가능 공고 <span class=\"brief__num\">2</span>건");
     expect(html).toContain("참여가능 공고 중 1건은 5영업일 안에 마감됩니다.");
     expect(html).not.toContain("7일 안에");
     expect(html).toContain("5영업일 안 마감");
     expect(html).not.toContain("이번 주");
     expect(html.match(/class="week__item"/g)?.length).toBe(1);
-    const none = text(renderToString(wrap(<TodayView bids={[bids[1]]} prespecs={[]} now={NOW.toISOString()} />)));
+    const none = text(renderToString(wrap(<TodayView bids={packBids([bids[1]])} prespecs={[]} now={NOW.toISOString()} />)));
     expect(none).not.toContain("영업일 안에 마감됩니다");
     expect(none).toContain("5영업일 안에 마감하는 참여가능·확인필요 공고가 없어요.");
   });
@@ -231,7 +232,7 @@ describe("TodayView with many notices", () => {
         requirements: [...liveBid().requirements, general("registration"), general("disqualification"), general("conglomerate")],
       }),
     );
-    const html = text(renderToString(wrap(<TodayView bids={[bid]} prespecs={[]} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids([bid])} prespecs={[]} now={NOW.toISOString()} />)));
     expect(html).toContain("참여가능 공고 <span class=\"brief__num\">1</span>건");
     expect(html).toMatch(/<p class="brief__demo">데모 회사 기준입니다\. <a class="link" href="\/company">내 회사로 바꾸기<\/a><\/p>/);
     // A saved profile is the viewer's own company: no note.
@@ -239,7 +240,7 @@ describe("TodayView with many notices", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile, customized: true, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
-            <TodayView bids={[bid]} prespecs={[]} now={NOW.toISOString()} />
+            <TodayView bids={packBids([bid])} prespecs={[]} now={NOW.toISOString()} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -249,7 +250,7 @@ describe("TodayView with many notices", () => {
 
   it("leaves closed notices out of the feed", () => {
     const html = renderToString(
-      wrap(<TodayView bids={[liveBid({ closeAt: iso(-0.5) })]} prespecs={[]} now={NOW.toISOString()} />),
+      wrap(<TodayView bids={packBids([liveBid({ closeAt: iso(-0.5) })])} prespecs={[]} now={NOW.toISOString()} />),
     );
     expect(html).toContain("진행 중인 공고가 없어요");
   });
@@ -354,7 +355,7 @@ describe("verdicts from the server render", () => {
   it("judges the feed with the server's clock, not the machine's", () => {
     vi.useFakeTimers({ now: new Date("2026-12-01T01:00:00Z") });
     const bid = dpBid(new Date(SERVER_NOW.getTime() + 5 * DAY).toISOString());
-    const html = renderToString(withProfile(<TodayView bids={[bid]} prespecs={[]} now={SERVER_NOW.toISOString()} />));
+    const html = renderToString(withProfile(<TodayView bids={packBids([bid])} prespecs={[]} now={SERVER_NOW.toISOString()} />));
     // Expired at the server's date: 참여불가, not the 확인필요 the machine's date would give.
     expect(html).toContain("참여불가 <!-- -->1<!-- -->건");
     expect(html).not.toContain("group__heading--check");
@@ -366,7 +367,7 @@ describe("verdicts from the server render", () => {
     const form = (failed: boolean) =>
       renderToString(
         withProfile(
-          <CompanyForm bids={failed ? [] : [bid]} bidsFailed={failed} now={SERVER_NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />,
+          <CompanyForm bids={packBids(failed ? [] : [bid])} bidsFailed={failed} now={SERVER_NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />,
         ),
       );
     const html = form(false);
@@ -386,7 +387,7 @@ describe("CompanyForm: 본사 시·군·구", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile: p, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
-            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+            <CompanyForm bids={packBids([])} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -414,7 +415,7 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile: some, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
-            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+            <CompanyForm bids={packBids([])} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -432,7 +433,7 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: null }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile: large, customized: true, watchlist: [] }} demoProfile={profile} signedIn={false} mode="live" liveAvailable>
-            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+            <CompanyForm bids={packBids([])} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -446,7 +447,7 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: signedIn ? "a@example.com" : null }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile, customized: false, watchlist: [] }} demoProfile={profile} signedIn={signedIn} mode="live" liveAvailable>
-            <CompanyForm bids={bids} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+            <CompanyForm bids={packBids(bids)} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -491,7 +492,7 @@ describe("CompanyForm: 공통 참가자격 확인", () => {
       <AppInfoProvider value={{ mode: "live", collectedAt: null, authAvailable: true, aiConfigured: false, email: "a@example.com" }}>
         <ToastProvider>
           <WorkspaceProvider init={{ profile: own, customized: true, watchlist: [] }} demoProfile={profile} signedIn mode="live" liveAvailable>
-            <CompanyForm bids={[]} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
+            <CompanyForm bids={packBids([])} now={NOW.toISOString()} knownLicenses={[]} knownDpProducts={[]} />
           </WorkspaceProvider>
         </ToastProvider>
       </AppInfoProvider>,
@@ -780,7 +781,7 @@ describe("사전규격 검색·필터·회사 대조", () => {
 
   it("조기경보 칸에도 회사와 맞는 점을 표시한다", () => {
     const open = getDemoData(NOW).prespecs.filter((p) => p.linkedBidIds.length === 0);
-    const html = text(renderToString(wrap(<TodayView bids={[]} prespecs={open} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids([])} prespecs={open} now={NOW.toISOString()} />)));
     expect(html).toContain("사전규격 조기경보");
     expect(html).toMatch(/tag--fit/);
   });
@@ -832,7 +833,7 @@ describe("SW 분류 근거", () => {
   const flagged = liveBid({ id: "R26BK07000002-000", no: "R26BK07000002", title: "정보시스템 유지관리", swReasons: ["정보화사업", "업종 1468"] });
 
   it("tags a notice counted as SW only by its title and offers to hide those from the feed", () => {
-    const html = text(renderToString(wrap(<TodayView bids={[listBid(titleOnly), listBid(flagged)]} prespecs={[]} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids([listBid(titleOnly), listBid(flagged)])} prespecs={[]} now={NOW.toISOString()} />)));
     noJunk(html);
     expect(html).toMatch(/공고명으로만 SW로 분류한 공고 숨기기 <span class="num">1건<\/span>/);
     expect(html.match(/공고명으로만 SW 분류</g)?.length).toBe(1);
@@ -842,7 +843,7 @@ describe("SW 분류 근거", () => {
   });
 
   it("offers no filter when no notice is title-only, and tags nothing when the reasons are unknown", () => {
-    const html = text(renderToString(wrap(<TodayView bids={[listBid(flagged), listBid(liveBid())]} prespecs={[]} now={NOW.toISOString()} />)));
+    const html = text(renderToString(wrap(<TodayView bids={packBids([listBid(flagged), listBid(liveBid())])} prespecs={[]} now={NOW.toISOString()} />)));
     expect(html).not.toContain("숨기기");
     expect(html).not.toContain("공고명으로만");
   });

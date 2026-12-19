@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { getDataSource, listBidsOrNull } from "@/lib/data";
+import { packBids } from "@/lib/data/wire";
 import { KNOWN_DP_PRODUCTS, KNOWN_LICENSES } from "@/lib/domain/catalog";
 import { CompanyForm } from "@/components/CompanyForm";
 
@@ -14,7 +15,7 @@ export default async function CompanyPage() {
   const list = await listBidsOrNull(ds, "company");
   return (
     <CompanyForm
-      bids={list?.bids ?? []}
+      bids={packBids(list?.bids ?? [])}
       bidsFailed={list === null}
       now={new Date().toISOString()}
       knownLicenses={KNOWN_LICENSES}

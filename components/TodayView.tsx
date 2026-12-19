@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronDown, Info, Radar, Search } from "lucide-react";
-import type { Bid, ContractMethod, MatchResult, Prespec, Verdict } from "@/lib/domain/types";
+import { unpackBids, type PackedBid } from "@/lib/data/wire";
+import type { ContractMethod, MatchResult, Prespec, Verdict } from "@/lib/domain/types";
 import { VERDICT_LABEL, matchEvery } from "@/lib/domain/match";
 import { dayOfMonth, longToday, sameKstDay, shortDate, weekdayName } from "@/lib/domain/format";
 import { DEADLINE_BUSINESS_DAYS, closesOn, countPostedSince, deadlineDays, newNoticesSince } from "@/lib/domain/brief";
@@ -40,7 +41,8 @@ export function TodayView({
   now,
   truncatedAt,
 }: {
-  bids: Bid[];
+  /** The open notices, packed for the trip from the server (lib/data/wire.ts). */
+  bids: PackedBid[];
   /** Open pre-specs, soonest 의견 마감 first; the rail picks this company's first. */
   prespecs: Prespec[];
   /** The server's clock (ISO), so the server HTML and hydration agree on D-day and 마감. */
@@ -63,7 +65,8 @@ export function TodayView({
   // (expiry and record-year checks turn at KST midnight).
   const nowMs = Date.parse(now);
   const at = useMemo(() => new Date(nowMs), [nowMs]);
-  const open = useMemo(() => bids.filter((b) => Date.parse(b.closeAt) >= nowMs), [bids, nowMs]);
+  const all = useMemo(() => unpackBids(bids), [bids]);
+  const open = useMemo(() => all.filter((b) => Date.parse(b.closeAt) >= nowMs), [all, nowMs]);
   const every = useMemo(() => matchEvery(open, profile, at), [open, profile, at]);
   const matches = useMemo(() => every.filter((m) => !m.excludedBy), [every]);
   const hiddenCount = every.length - matches.length;

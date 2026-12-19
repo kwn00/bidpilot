@@ -27,10 +27,19 @@ export function latestByNo<T extends Pick<Bid, "no" | "ord">>(bids: readonly T[]
   return latest;
 }
 
-/** The engine reads only the 업종 quote (in its 미충족 note); list views show none. */
+/**
+ * What the engine and the list cards read of a requirement. The engine reads
+ * the 업종 quote (its 미충족 note) and the 실적 quote (how many records, whether
+ * they add up, how narrow the field is: lib/domain/records.ts), so list and
+ * detail reach the same verdict. A 확인필요 reason (manual, licenseCheck) only
+ * becomes the note of a 확인필요 check, which list cards never show (they show
+ * its title); the detail page reads the full notice.
+ */
 function slimRequirement(r: Requirement): Requirement {
   if (r.rule.type === "license") return r;
-  return { ...r, source: { kind: r.source.kind, label: "", quote: "" } };
+  const source = { kind: r.source.kind, label: "", quote: r.rule.type === "record" ? r.source.quote : "" };
+  if (r.rule.type === "manual" || r.rule.type === "licenseCheck") return { ...r, rule: { ...r.rule, reason: "" }, source };
+  return { ...r, source };
 }
 
 /**
