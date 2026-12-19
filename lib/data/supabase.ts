@@ -4,7 +4,9 @@ import { bidFromRow, prespecFromRow, profileFromJson } from "../db/mappers";
 import type { BidRow, Json, PrespecRow } from "../db/types";
 import { isBidId } from "../domain/ids";
 import { demoProfile } from "../demo";
+import { createPublicClient } from "../supabase/public";
 import { createClient, type ServerClient } from "../supabase/server";
+import { sharedFeed } from "./feed-cache";
 import { latestByNo, listBid, openBids, resolveWatched, uniqueIds, type LatestOrd } from "./open-bids";
 import { CLOSED_GRACE_MS, LIST_LIMIT, WATCH_LOOKUP_MAX, type DataSource, type Viewer } from "./source";
 
@@ -12,6 +14,8 @@ import { CLOSED_GRACE_MS, LIST_LIMIT, WATCH_LOOKUP_MAX, type DataSource, type Vi
 // + the viewer's session), so row level security decides what each query can
 // see: notices and pre-specs for everyone, profile and watchlist rows only for
 // their owner. No secret key is used on this path.
+// The open notice list is the exception: it is the same for everyone, so it is
+// read as `anon` (no session) and shared between requests (lib/data/feed-cache.ts).
 //
 // Query errors throw with the PostgREST message (never a key or token);
 // lib/data/index.ts, app/layout.tsx and the pages catch them and fall back.
@@ -138,6 +142,65 @@ function logMissingCurrentView(error: { code?: string; message: string }): void 
   );
 }
 
+type ListRow = Pick<BidRow, ListColumns> & SwReasons;
+/** The open rows of bids_current (rows, exact count), or the error when the view is missing (before 0004). */
+type CurrentRows = { rows: ListRow[]; total: number | null } | { missing: { code?: string; message: string } };
+
+/**
+ * Every open, not-cancelled SW notice in bids_current (0004): the latest 차수 of
+ * every 공고번호 with a 차수 closing in the last day, cancelled or not, so
+ * filtering here cannot let an earlier 차수 stand in for it.
+ * Feeds show SW notices only: the collector keeps updating a stored row that a
+ * later 면허 read shows is not SW, and sets is_sw = false on it.
+ * The exact count (sent in Content-Range, which Max rows does not cap) tells
+ * whether the list was cut by LIST_LIMIT. Supabase's Max rows (1,000 by
+ * default) caps each response, so the list is read in pages of LIST_PAGE, each
+ * starting where the rows received so far end, until LIST_LIMIT rows or every
+ * matching row is in.
+ */
+async function readCurrentRows(supabase: Pick<ServerClient, "from">): Promise<CurrentRows> {
+  const now = new Date();
+  const rows: ListRow[] = [];
+  let total: number | null = null;
+  while (rows.length < LIST_LIMIT) {
+    const from = rows.length;
+    const to = Math.min(from + LIST_PAGE, LIST_LIMIT) - 1;
+    const { data, error, count } = await supabase
+      .from("bids_current")
+      .select(LIST_COLUMNS, { count: from === 0 ? "exact" : undefined })
+      .eq("is_sw", true)
+      .gte("close_at", now.toISOString())
+      .eq("cancelled", false)
+      .order("close_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to);
+    if (error) {
+      if (from === 0 && isMissingRelation(error, "bids_current")) return { missing: error };
+      fail("bids_current", error);
+    }
+    if (from === 0) total = count ?? null;
+    rows.push(...data);
+    if (data.length === 0) break;
+    // With a count, read until every matching row is in; without one, a
+    // page shorter than asked for (which Max rows can also cause) ends it.
+    if (total !== null ? rows.length >= total : data.length < to - from + 1) break;
+  }
+  return { rows, total };
+}
+
+/**
+ * readCurrentRows() as `anon`, shared between requests (feed-cache.ts): a burst
+ * of page views reads the view once instead of once each. `fallback` is the
+ * request's own client, used only when the public client cannot be made.
+ */
+function sharedCurrentRows(fallback: ServerClient): Promise<CurrentRows> {
+  return sharedFeed(
+    "bids_current",
+    async () => readCurrentRows((await createPublicClient()) ?? fallback),
+    (read) => !("missing" in read),
+  );
+}
+
 /** A DataSource over Supabase, or null when Supabase is not configured. */
 export async function createSupabaseSource(): Promise<DataSource | null> {
   const supabase = await createClient();
@@ -220,63 +283,29 @@ export async function createSupabaseSource(): Promise<DataSource | null> {
 
     async listBids() {
       const now = new Date();
-      // bids_current (0004) holds the latest 차수 of every 공고번호 with a 차수
-      // closing in the last day, cancelled or not, so filtering here cannot let
-      // an earlier 차수 stand in for it. Only notices still open are listed.
-      // Feeds show SW notices only: the collector keeps updating a stored row
-      // that a later 면허 read shows is not SW, and sets is_sw = false on it.
+      // Read at most once a minute per server instance and shared (see
+      // sharedCurrentRows); notices that closed since the read are dropped here.
       // (getBid and getWatchedBids do not filter, so a saved or linked notice still opens.)
-      // The exact count (sent in Content-Range, which Max rows does not cap)
-      // tells whether the list was cut by LIST_LIMIT.
-      // Supabase's Max rows (1,000 by default) caps each response, so the
-      // list is read in pages of LIST_PAGE, each starting where the rows
-      // received so far end, until LIST_LIMIT rows or every matching row is in.
-      const rows: Pick<BidRow, ListColumns>[] = [];
-      let total: number | null = null;
-      while (rows.length < LIST_LIMIT) {
-        const from = rows.length;
-        const to = Math.min(from + LIST_PAGE, LIST_LIMIT) - 1;
-        const { data, error, count } = await supabase
-          .from("bids_current")
-          .select(LIST_COLUMNS, { count: from === 0 ? "exact" : undefined })
-          .eq("is_sw", true)
-          .gte("close_at", now.toISOString())
-          .eq("cancelled", false)
-          .order("close_at", { ascending: true })
-          .order("id", { ascending: true })
-          .range(from, to);
-        if (error) {
-          if (from > 0) fail("bids_current", error);
-          if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
-          logMissingCurrentView(error);
-          return legacyListBids(now);
-        }
-        if (from === 0) total = count ?? null;
-        rows.push(...data);
-        if (data.length === 0) break;
-        // With a count, read until every matching row is in; without one, a
-        // page shorter than asked for (which Max rows can also cause) ends it.
-        if (total !== null ? rows.length >= total : data.length < to - from + 1) break;
+      const read = await sharedCurrentRows(supabase);
+      if ("missing" in read) {
+        logMissingCurrentView(read.missing);
+        return legacyListBids(now);
       }
-      const list = openBids(rows.map(toListBid), now);
-      const cut = total !== null ? total > rows.length : rows.length >= LIST_LIMIT;
+      const list = openBids(read.rows.map(toListBid), now);
+      const cut = read.total !== null ? read.total > read.rows.length : read.rows.length >= LIST_LIMIT;
       return { bids: list.bids, truncated: list.truncated || cut };
     },
 
     async hasOpenBids() {
-      // The same filters as listBids(), one id at most.
+      // The shared list itself, so a page that also lists the notices (/, /company)
+      // reads the database once, and every other page reuses that read.
       const now = new Date();
-      const { data, error } = await supabase
-        .from("bids_current")
-        .select("id")
-        .eq("is_sw", true)
-        .gte("close_at", now.toISOString())
-        .eq("cancelled", false)
-        .limit(1);
-      if (!error) return data.length > 0;
-      if (!isMissingRelation(error, "bids_current")) fail("bids_current", error);
-      logMissingCurrentView(error);
-      return legacyHasOpenBids(now);
+      const read = await sharedCurrentRows(supabase);
+      if ("missing" in read) {
+        logMissingCurrentView(read.missing);
+        return legacyHasOpenBids(now);
+      }
+      return openBids(read.rows.map(toListBid), now).bids.length > 0;
     },
 
     async getBid(id) {

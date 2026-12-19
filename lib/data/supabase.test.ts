@@ -6,9 +6,12 @@ import { fakePostgrest, type PgCall } from "./fake-postgrest";
 
 const createClient = vi.fn();
 vi.mock("../supabase/server", () => ({ createClient: () => createClient() }));
+// The shared notice list is read with the anon client; here it is the same fake.
+vi.mock("../supabase/public", () => ({ createPublicClient: () => createClient() }));
 
 const { createSupabaseSource } = await import("./supabase");
 const { CLOSED_GRACE_MS, LIST_LIMIT } = await import("./source");
+const { clearSharedFeed, FEED_TTL_MS } = await import("./feed-cache");
 
 const demo = getDemoData(new Date());
 const bidRows = demo.bids.slice(0, 3).map((b) => ({ ...bidToRow(b), is_sw: true, collected_at: b.postedAt }));
@@ -36,7 +39,10 @@ function answer(call: FakeCall): FakeResult {
   return { data: [], error: null };
 }
 
-beforeEach(() => createClient.mockReset());
+beforeEach(() => {
+  createClient.mockReset();
+  clearSharedFeed();
+});
 
 const HOUR = 3_600_000;
 const inHours = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
@@ -51,6 +57,7 @@ function manyRows(n: number, over: (i: number) => Partial<(typeof bidRows)[numbe
 const current = <R extends object>(rows: R[]) => rows.map((r) => ({ ...r, cancelled: false }));
 
 async function listWith(db: ReturnType<typeof fakePostgrest>) {
+  clearSharedFeed();
   createClient.mockResolvedValue(db.client);
   return (await createSupabaseSource())!.listBids();
 }
@@ -229,21 +236,77 @@ describe("createSupabaseSource", () => {
     vi.restoreAllMocks();
   });
 
-  it("probes for one open notice with the feed's filters, without listing them", async () => {
+  it("answers whether a notice is open from the shared list, so a page that lists them reads the database once", async () => {
     const db = fakePostgrest({ tables: { bids_current: current(manyRows(5)) } });
     createClient.mockResolvedValue(db.client);
     const ds = (await createSupabaseSource())!;
     expect(await ds.hasOpenBids()).toBe(true);
-    const probe = db.calls[0]!;
-    expect(probe).toMatchObject({ table: "bids_current", columns: "id", returned: 1 });
-    expect(probe.filters).toContainEqual(["limit", 1]);
-    expect(probe.filters).toContainEqual(["eq", "is_sw", true]);
-    expect(probe.filters).toContainEqual(["eq", "cancelled", false]);
-    expect(Date.now() - Date.parse(String(filter(probe, "gte", "close_at")![2]))).toBeLessThan(60_000);
+    expect((await ds.listBids()).bids).toHaveLength(5);
+    expect(db.calls).toHaveLength(1);
+    const read = db.calls[0]!;
+    expect(read.table).toBe("bids_current");
+    expect(read.filters).toContainEqual(["eq", "is_sw", true]);
+    expect(read.filters).toContainEqual(["eq", "cancelled", false]);
+    expect(Date.now() - Date.parse(String(filter(read, "gte", "close_at")![2]))).toBeLessThan(60_000);
 
+    clearSharedFeed();
     const closedOnly = fakePostgrest({ tables: { bids_current: current(manyRows(2, () => ({ close_at: inHours(-3) }))) } });
     createClient.mockResolvedValue(closedOnly.client);
     expect(await (await createSupabaseSource())!.hasOpenBids()).toBe(false);
+  });
+
+  describe("the open notice list is shared between requests", () => {
+    it("reads it once for a burst of page views at the same time", async () => {
+      const db = fakePostgrest({ tables: { bids_current: current(manyRows(3)) } });
+      createClient.mockResolvedValue(db.client);
+      const sources = await Promise.all(Array.from({ length: 11 }, () => createSupabaseSource()));
+      const lists = await Promise.all(sources.map((ds) => ds!.listBids()));
+      expect(lists.every((l) => l.bids.length === 3)).toBe(true);
+      expect(db.calls).toHaveLength(1);
+    });
+
+    it("reuses the read for a minute, then reads again", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const db = fakePostgrest({ tables: { bids_current: current(manyRows(3)) } });
+        createClient.mockResolvedValue(db.client);
+        await (await createSupabaseSource())!.listBids();
+        vi.setSystemTime(Date.now() + FEED_TTL_MS - 1_000);
+        await (await createSupabaseSource())!.listBids();
+        expect(db.calls).toHaveLength(1);
+        vi.setSystemTime(Date.now() + 2_000);
+        await (await createSupabaseSource())!.listBids();
+        expect(db.calls).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops a notice that closed after the shared read", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        // The first notice closes 30 seconds from now.
+        const rows = manyRows(2, (i) => (i === 0 ? { close_at: new Date(Date.now() + 30_000).toISOString() } : {}));
+        const db = fakePostgrest({ tables: { bids_current: current(rows) } });
+        createClient.mockResolvedValue(db.client);
+        expect((await (await createSupabaseSource())!.listBids()).bids).toHaveLength(2);
+        vi.setSystemTime(Date.now() + 40_000);
+        expect((await (await createSupabaseSource())!.listBids()).bids.map((b) => b.id)).toEqual([rows[1]!.id]);
+        expect(db.calls).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not keep a failed read: the next request reads again", async () => {
+      const down = fakePostgrest({ tables: {}, errors: { bids_current: { code: "57014", message: "canceling statement due to statement timeout" } } });
+      createClient.mockResolvedValue(down.client);
+      await expect((await createSupabaseSource())!.listBids()).rejects.toThrow(/statement timeout/);
+      const up = fakePostgrest({ tables: { bids_current: current(manyRows(2)) } });
+      createClient.mockResolvedValue(up.client);
+      expect((await (await createSupabaseSource())!.listBids()).bids).toHaveLength(2);
+      expect(up.calls).toHaveLength(1);
+    });
   });
 
   it("probes the bids table while 0004 is not applied, and throws when the probe fails", async () => {
