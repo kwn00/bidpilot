@@ -36,7 +36,10 @@ export function requirementsTag(status: RequirementsStatus): string | null {
 }
 
 /** One or two sentences for the detail page while the attachments are not structured. */
-export function requirementsNote(status: RequirementsStatus): string | null {
+export function requirementsNote(status: RequirementsStatus, attachmentCount: number): string | null {
+  if (attachmentCount === 0 && (status === "failed" || status === "unsupported")) {
+    return "나라장터 공고 데이터에 첨부 문서가 없어요. 마감 전에 첨부가 올라오면 자동으로 분석해요. 참가자격은 공고 원문에서 직접 확인해 주세요.";
+  }
   switch (status) {
     case "pending":
       return "첨부 문서 분석 대기 중이에요. 분석이 끝나면 실적, 기업 규모 같은 자격 요건이 추가되고 판정이 바뀔 수 있어요.";

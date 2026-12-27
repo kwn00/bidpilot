@@ -24,9 +24,19 @@ const MARKER_RE = /〔(?:\d{1,4}쪽|구역 \d{1,4})〕/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f​-‍⁠﻿]/g;
 
-/** Tidy extracted text: NFC, no control characters, single spaces, at most one blank line in a row. */
+// Half of a surrogate pair on its own: some PDF and HWP fonts yield one. JSON.stringify sends it
+// as a bare \ud8xx escape, and the Claude API rejects the whole request (HTTP 400, "lone
+// leading surrogate"), so the notice would fail the same way on every attempt.
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** `s` without unpaired surrogates (whole pairs, e.g. rare Hanja or emoji, are kept). */
+export function dropLoneSurrogates(s: string): string {
+  return s.replace(LONE_SURROGATE_RE, "");
+}
+
+/** Tidy extracted text: NFC, no control characters or unpaired surrogates, single spaces, at most one blank line in a row. */
 export function cleanText(raw: string): string {
-  return raw
+  return dropLoneSurrogates(raw)
     .normalize("NFC")
     .replace(/\r\n?/g, "\n")
     .replace(CONTROL_RE, "")

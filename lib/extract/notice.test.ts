@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Requirement } from "../domain/types";
 import { parseRequirements, toJson } from "../db/mappers";
-import { extractNotice, type CandidateRow, type NoticeDeps } from "./notice";
+import { NO_ATTACHMENTS, extractNotice, type CandidateRow, type NoticeDeps } from "./notice";
 import type { ClaudeExtraction } from "./claude";
 import type { DownloadResult } from "./download";
 import type { ParseResult } from "./parse";
@@ -120,8 +120,9 @@ describe("extractNotice", () => {
   it("records failed without calling Claude when there is nothing to read", async () => {
     const claude = vi.fn();
     const none = await extractNotice(row({ attachments: [] }), deps({ claude }));
-    expect(none.status).toBe("failed");
-    expect(none.update).toMatchObject({ requirements_status: "failed" });
+    // No attachment is not a failure: nothing to retry here, the collector looks for late files.
+    expect(none.status).toBe("unsupported");
+    expect(none.update).toMatchObject({ requirements_status: "unsupported", extraction_meta: { error: NO_ATTACHMENTS } });
     expect(none.update).not.toHaveProperty("requirements");
 
     const scans = await extractNotice(row(), deps({ claude, parse: async () => ({ ok: false, status: "unsupported", kind: "pdf", error: "스캔" }) }));

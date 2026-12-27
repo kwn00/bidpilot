@@ -142,7 +142,7 @@ describe("mergeBid (the upsert-preserve rule)", () => {
       expect(m.row.updated_at).toBe(NOW.toISOString());
     }
     expect(mergeBid(existingFrom(n, { attachments: before }), n).decision).toBe("preserve");
-    // No attachments before ("첨부 파일 정보가 아직 없음") counts as gaining them.
+    // No attachments before ("첨부 파일이 없는 공고") counts as gaining them.
     expect(mergeBid(existingFrom(n, { requirements_status: "failed", requirements: toJson(n.requirements), attachments: [] }), n).decision).toBe("refresh");
   });
 

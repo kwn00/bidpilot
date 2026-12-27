@@ -20,7 +20,7 @@ export type DataOrigin = "live" | "demo";
  * - `api_only`: only structured OpenAPI fields (업종, 지역) are known
  * - `extracted`: attachments were read and structured
  * - `failed`: reading the attachments failed
- * - `unsupported`: the attachments are in a format we cannot read
+ * - `unsupported`: the attachments are in a format we cannot read, or there are none
  */
 export type RequirementsStatus = "pending" | "api_only" | "extracted" | "failed" | "unsupported";
 

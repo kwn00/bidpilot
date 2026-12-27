@@ -7,6 +7,7 @@
 import type { Requirement } from "../domain/types";
 import type { ExtractedDoc } from "./types";
 import { allocateChars, excerpt } from "./excerpt";
+import { dropLoneSurrogates } from "./text";
 
 /**
  * Version of the prompt and output schema, stored as extraction_meta.v. Bump it
@@ -138,5 +139,6 @@ export function buildUserMessage(facts: NoticeFacts, docs: readonly ExtractedDoc
       ? "위 공고의 첨부 문서에서 입찰참가자격을 추출해 주세요. excerpt=\"true\"인 문서는 길이 제한으로 참가자격 관련 부분 위주로 발췌했고, 〔중략〕은 생략된 부분입니다. quote는 〔중략〕을 넘어 이어 붙이지 마세요."
       : "위 공고의 첨부 문서에서 입찰참가자격을 추출해 주세요.",
   ].join("\n");
-  return { text, truncated, missed, sent };
+  // Document text is clean already (text.ts cleanText); an excerpt or a cut can still split a pair.
+  return { text: dropLoneSurrogates(text), truncated, missed, sent };
 }

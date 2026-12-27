@@ -20,8 +20,9 @@ import "server-only";
 //      started only inside the soft budget (`budgetMs`, default 200 s)
 //   4. second write with what the lookups found (stored rows are read again
 //      first, so an extraction that finished meanwhile is merged, not lost)
-//   5. 사전규격, links, 기초금액 of open 적격심사 notices (base-price.ts), and
-//      once per KST day prune_closed_raw(90)
+//   5. 사전규격, links, 기초금액 of open 적격심사 notices (base-price.ts),
+//      attachments added later to open notices without any (late-attachments.ts),
+//      and once per KST day prune_closed_raw(90)
 // Every API request also stops at the hard deadline (`deadlineMs`, default
 // 240 s): none is sent after it and one in flight is aborted, so the run rows
 // are closed well before the 300 s function limit. Rows a killed run left
@@ -55,7 +56,8 @@ import "server-only";
 //   첨부 (v1.3)     ≤ 40, only for notices without URLs
 //   사전규격        2 tracks × 1 ≈ 2
 //   기초금액        ≤ BASE_PRICE_LOOKUP_CAP (30), open 적격심사 SW notices without one
-// ≈ 50 per operation per run at most; 4 runs a day ≤ 200 per operation, far
+//   늦은 첨부       ≤ LATE_ATTACHMENT_LOOKUP_CAP (60) on the 용역 list operation
+// ≈ 65 per operation per run at most; 4 runs a day ≤ 260 per operation, far
 // below 1,000 per operation per day. If the API only takes 100 rows per page,
 // a range call is capped at ELIGIBILITY_MAX_PAGES (60): ≤ 100 per operation
 // per run, ≤ 400 per day. Each request may be retried twice on transient errors.
@@ -83,6 +85,7 @@ import {
   type NormalizedBid,
 } from "./normalize";
 import { fillBasePrices, type BasePriceMode } from "./base-price";
+import { fillLateAttachments, type LateAttachmentMode } from "./late-attachments";
 import { normalizePrespec, type NormalizedPrespec, type PrespecWrite } from "./prespec";
 import {
   ATTACHMENT_FIELDS,
@@ -150,9 +153,11 @@ export interface CollectSummary {
   durationMs: number;
   variants: { bids: string | null; prespecs: string | null };
   steps: StepSummary[];
-  lookups: { license: LookupMode; region: LookupMode; attachments: LookupMode; basePrice: BasePriceMode };
+  lookups: { license: LookupMode; region: LookupMode; attachments: LookupMode; basePrice: BasePriceMode; lateAttachments: LateAttachmentMode };
   /** Notices whose 기초금액 this run stored (base-price.ts). */
   basePricesFilled: number;
+  /** Stored notices without attachments that have some now and were queued for extraction (late-attachments.ts). */
+  lateAttachmentsFound: number;
   linkedPrespecs: number;
   /** Rows prune_closed_raw() cleared, or null when it did not run in this run. */
   pruned: number | null;
@@ -555,8 +560,9 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
     dryRun,
     startedAt: new Date(startedMs).toISOString(),
     variants: { bids: null as string | null, prespecs: null as string | null },
-    lookups: { license: "skipped" as LookupMode, region: "skipped" as LookupMode, attachments: "skipped" as LookupMode, basePrice: "skipped" as BasePriceMode },
+    lookups: { license: "skipped" as LookupMode, region: "skipped" as LookupMode, attachments: "skipped" as LookupMode, basePrice: "skipped" as BasePriceMode, lateAttachments: "skipped" as LateAttachmentMode },
     basePricesFilled: 0,
+    lateAttachmentsFound: 0,
     linkedPrespecs: 0,
     pruned: null as number | null,
   };
@@ -905,7 +911,14 @@ export async function runCollect(options: CollectOptions = {}): Promise<CollectS
       base.basePricesFilled = bp.filled;
     }
 
-    // 9. Retention, once per KST day.
+    // 9. Attachments added to older open notices that had none (late-attachments.ts).
+    if (db && !overBudget()) {
+      const late = await fillLateAttachments({ db, client, now, secret, listed: new Set(listed.map((n) => n.row.id)), stopEarly: overBudget, log });
+      base.lookups = { ...base.lookups, lateAttachments: late.mode };
+      base.lateAttachmentsFound = late.found;
+    }
+
+    // 10. Retention, once per KST day.
     if (db && Date.now() < deadline) base.pruned = await pruneOncePerDay(db, now, log);
 
     const bidSteps = [steps.registered, steps.changed];
@@ -964,7 +977,7 @@ export function describeSummary(s: CollectSummary): string {
   const warning = s.steps.flatMap((st) => (st.status === "warning" ? st.warnings : []))[0];
   return (
     `${s.status}${s.dryRun ? " (dry run)" : ""} in ${Math.round(s.durationMs / 1000)}s — ${steps} (fetched/kept/upserted)` +
-    ` — 면허 ${s.lookups.license}, 지역 ${s.lookups.region}, 첨부 ${s.lookups.attachments}, 기초금액 ${s.lookups.basePrice} (${s.basePricesFilled})` +
+    ` — 면허 ${s.lookups.license}, 지역 ${s.lookups.region}, 첨부 ${s.lookups.attachments}, 기초금액 ${s.lookups.basePrice} (${s.basePricesFilled}), 늦은 첨부 ${s.lookups.lateAttachments} (${s.lateAttachmentsFound})` +
     ` — api ${s.variants.bids ?? "-"}/${s.variants.prespecs ?? "-"}, ${s.requests.total} requests, links ${s.linkedPrespecs}` +
     (s.pruned !== null ? `, pruned ${s.pruned}` : "") +
     (warning ? ` — ${warning}` : "")

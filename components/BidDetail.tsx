@@ -65,7 +65,7 @@ export function BidDetail({ bid, prespecNo, now }: { bid: Bid; prespecNo?: strin
     unknown: checks.filter((x) => x.status === "unknown").length,
     fail: checks.filter((x) => x.status === "fail").length,
   };
-  const reqNote = requirementsNote(bid.requirementsStatus);
+  const reqNote = requirementsNote(bid.requirementsStatus, bid.attachments.length);
   const regionReq = bid.requirements.find((q) => q.rule.type === "region");
   const regionText =
     regionReq && regionReq.rule.type === "region"

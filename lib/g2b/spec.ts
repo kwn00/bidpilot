@@ -333,6 +333,14 @@ export const BASIS_FIELDS = {
 /** Per-notice 기초금액 lookups per collect run (4 runs a day ≤ 120 of the 1,000 daily requests). */
 export const BASE_PRICE_LOOKUP_CAP = 30;
 
+/**
+ * Open notices without attachments asked about again per collect run (late-attachments.ts), one
+ * request each to the 용역 list operation with inqryDiv=2 (4 runs a day ≤ 240 of its 1,000).
+ * UNVERIFIED on that operation: [S1] documents inqryDiv=2 with bidNtceNo, and the production key
+ * has used it on the 면허제한, 지역, 첨부 and 기초금액 operations only.
+ */
+export const LATE_ATTACHMENT_LOOKUP_CAP = 60;
+
 /** 사전규격 (용역) item fields [S3]. */
 export const PRESPEC_FIELDS = {
   no: "bfSpecRgstNo",

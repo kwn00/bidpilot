@@ -1,9 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { QUOTE_WIDEN_MAX, cleanText, cutAt, extensionOf, findQuote, looksReadable, matchKey, pageMarker, widenQuote } from "./text";
+import { QUOTE_WIDEN_MAX, cleanText, cutAt, extensionOf, findQuote, looksReadable, matchKey, pageMarker, widenQuote, dropLoneSurrogates } from "./text";
 
 describe("cleanText", () => {
   it("tidies whitespace and control characters but keeps lines", () => {
     expect(cleanText("  가\t\t나 　다\r\n\r\n\r\n\r\n라\u0007​마  ")).toBe("가 나 다\n\n라마");
+  });
+});
+
+describe("unpaired surrogates (the Claude API rejects a request that holds one)", () => {
+  const high = "\ud83d";
+  const low = "\ude00";
+  it("drops the half of a pair and keeps whole pairs", () => {
+    expect(dropLoneSurrogates(`가${high}나${low}다${high}${low}라${high}`)).toBe(`가나다${high}${low}라`);
+    expect(dropLoneSurrogates(`${high}${high}${low}`)).toBe(`${high}${low}`);
+  });
+  it("cleanText output always survives a JSON round trip as UTF-8", () => {
+    const text = cleanText(`입찰${high}참가자격 ${low}제한`);
+    expect(text).toBe("입찰참가자격 제한");
+    expect(JSON.stringify(text)).not.toMatch(/\\ud[89a-f]/i);
   });
 });
 
