@@ -9,11 +9,15 @@ import "server-only";
 //                Incomplete readings add manual items (merge.ts), so the
 //                verdict stays 확인필요 where it must.
 // - unsupported: nothing readable, and retrying would fail the same way
-//                (only archives / Office files / scans / 배포용 HWP).
+//                (only archives / Office files / scans / 배포용 HWP), or the
+//                notice has no attachment at all. Trying again on our side
+//                cannot help the latter: the collector asks 나라장터 again while
+//                the notice is open (lib/g2b/late-attachments.ts) and queues it
+//                when files appear.
 // - failed:      nothing readable or the model call failed in a way a later
-//                run may fix (timeouts, HTTP errors, blocked hosts, refusals,
-//                no attachments yet). The job (job.ts) retries a failed notice
-//                after a backoff (extraction_meta.next_retry_at), up to 3
+//                run may fix (timeouts, HTTP errors, blocked hosts, refusals).
+//                The job (job.ts) retries a failed notice after a backoff
+//                (extraction_meta.next_retry_at), up to 3
 //                attempts in all (extraction_meta.attempts); the collector sets
 //                it back to api_only, with a fresh count, only when the notice
 //                changes or gains attachments (lib/g2b/merge.ts).
@@ -97,6 +101,9 @@ export interface NoticeResult {
   network?: boolean;
 }
 
+/** extraction_meta.error of a notice listed without any attachment (mostly 전자시담). */
+export const NO_ATTACHMENTS = "첨부 파일이 없는 공고";
+
 /** One attachment read; `network`: its download failed at the network level (download.ts `transient`). */
 type ReadOutcome = { outcome: FileOutcome; doc?: ExtractedDoc; network?: boolean };
 
@@ -153,7 +160,7 @@ export async function extractNotice(row: CandidateRow, deps: NoticeDeps = {}): P
   };
 
   const attachments = parseAttachments(row.attachments);
-  if (attachments.length === 0) return finish("failed", "첨부 파일 정보가 아직 없음");
+  if (attachments.length === 0) return finish("unsupported", NO_ATTACHMENTS);
 
   const { selected, skipped } = selectAttachments(attachments);
   const read = await Promise.all(selected.map((a) => readOne(a, deps)));

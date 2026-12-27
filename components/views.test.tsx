@@ -111,6 +111,16 @@ describe("BidDetail with live-shaped notices", () => {
     expect(html).toContain("확인필요");
   });
 
+  it("says a notice has no attachments instead of blaming the file format", () => {
+    for (const requirementsStatus of ["failed", "unsupported"] as const) {
+      const none = renderToString(wrap(<BidDetail bid={liveBid({ requirementsStatus, attachments: [] })} now={NOW.toISOString()} />));
+      expect(none).toContain("나라장터 공고 데이터에 첨부 문서가 없어요");
+      expect(none).toContain("확인필요");
+    }
+    const unreadable = renderToString(wrap(<BidDetail bid={liveBid({ requirementsStatus: "unsupported" })} now={NOW.toISOString()} />));
+    expect(unreadable).toContain("자동으로 읽을 수 없는 형식의 첨부 문서예요");
+  });
+
   it("hides the qualification calculator when neither 기초금액 nor 추정가격 is known", () => {
     const html = renderToString(wrap(<BidDetail bid={liveBid({ method: "qualification" })} now={NOW.toISOString()} />));
     noJunk(html);

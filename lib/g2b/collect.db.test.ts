@@ -6,7 +6,7 @@ import type { AdminClient } from "../supabase/admin";
 import type { G2bClient, ListResult, QueryParams } from "./client";
 import { NO_SW_NOTICE_WARNING, RUN_IN_PROGRESS_REASON, runCollect, UNREADABLE_NOTICES_WARNING, ZERO_NOTICE_WARNING } from "./collect";
 import { G2bQuotaError, type G2bItem } from "./envelope";
-import { INQRY_DIV, OPS, type ServiceSpec } from "./spec";
+import { INQRY_DIV, LATE_ATTACHMENT_LOOKUP_CAP, OPS, type ServiceSpec } from "./spec";
 import {
   ITEM_CANCELLED,
   ITEM_NEGOTIATION,
@@ -239,6 +239,8 @@ function scriptedApi(script: {
   region?: G2bItem[];
   /** 기초금액 rows, answered by 공고번호. */
   basis?: G2bItem[];
+  /** 용역 list items, answered by 공고번호 (inqryDiv=2). */
+  byNo?: G2bItem[];
   onCall?: (operation: string, params: QueryParams) => void;
   /** An error to throw for this request, if any. */
   fail?: (operation: string, params: QueryParams) => Error | null;
@@ -254,6 +256,7 @@ function scriptedApi(script: {
       const failure = script.fail?.(operation, params);
       if (failure) throw failure;
       const div = params.inqryDiv;
+      if (operation === OPS.bidListServc && div === INQRY_DIV.byNumber) return result((script.byNo ?? []).filter((r) => r.bidNtceNo === params.bidNtceNo));
       if (operation === OPS.bidListServc) return result((div === INQRY_DIV.registered ? script.registered : script.changed) ?? []);
       if (operation === OPS.bidLicenseLimit || operation === OPS.bidRegion) {
         const rows = (operation === OPS.bidLicenseLimit ? script.license : script.region) ?? [];
@@ -764,5 +767,89 @@ describe("runCollect: 기초금액", () => {
     expect(s.basePricesFilled).toBe(0);
     // At most one request per worker before the stop is seen.
     expect(api.calls.filter((c) => c.operation === OPS.bidBasisAmountServc).length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("runCollect: attachments added after the notice", () => {
+  const licenseReq = { id: "license", title: "업종(면허) 제한", rule: { type: "license", anyOf: ["1468"] }, source: { kind: "api", label: "면허제한정보", quote: "소프트웨어사업자/1468" } };
+  /** Posted before the 48 h window, stored without attachments, extraction given up. */
+  const stored = (no: string, extra: Row = {}): Row => ({
+    id: `${no}-000`,
+    bid_no: no,
+    bid_ord: "000",
+    title: "정보시스템 유지관리 용역",
+    is_sw: true,
+    method: "other",
+    notice_kind: "재공고",
+    close_at: "2026-12-10T01:00:00.000Z",
+    base_price: null,
+    requirements_status: "failed",
+    requirements: [licenseReq],
+    extraction_meta: { attempts: 3, gave_up: true },
+    raw: { item: {}, licenseLimit: [], region: [] },
+    attachments: [],
+    keywords: [],
+    scope: [],
+    updated_at: "2026-11-25T00:00:00.000Z",
+    ...extra,
+  });
+  const item = (no: string, files: Row = {}): G2bItem =>
+    ({ bidNtceNo: no, bidNtceOrd: "000", ntceKindNm: "재공고", bidNtceDt: "2026-11-20 10:00:00", bidNtceNm: "정보시스템 유지관리 용역", ntceInsttNm: "국가기관", bidMethdNm: "전자시담", bidClseDt: "2026-12-10 10:00:00", ...files }) as G2bItem;
+  const FILE = { ntceSpecDocUrl1: "https://www.g2b.go.kr/fs/fsc/fsca/fileUpload.do?fileSeq=LATE", ntceSpecFileNm1: "공고문.hwpx" };
+  const lateCalls = (api: { calls: { operation: string; params: QueryParams }[] }) =>
+    api.calls.filter((c) => c.operation === OPS.bidListServc && c.params.inqryDiv === INQRY_DIV.byNumber).map((c) => c.params.bidNtceNo);
+
+  it("queues an older open notice for extraction once it has files, and leaves the others alone", async () => {
+    const { db, tables } = memoryDb();
+    for (const row of [
+      stored("R26BK00000001"),
+      stored("R26BK00000002", { requirements_status: "unsupported" }), // still no files
+      stored("R26BK00000003", { close_at: "2026-11-29T01:00:00.000Z" }), // closed
+      stored("R26BK00000004", { attachments: [{ name: "a.7z", url: "https://www.g2b.go.kr/a" }] }), // had files
+      stored("R26BK00000005", { notice_kind: "취소공고" }),
+      stored("R26BK00000006", { is_sw: false }),
+    ])
+      tables.bids.set(String(row.id), row);
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION], byNo: [item("R26BK00000001", FILE), item("R26BK00000002")] });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+
+    expect(lateCalls(api).sort()).toEqual(["R26BK00000001", "R26BK00000002"]);
+    expect([s.status, s.lookups.lateAttachments, s.lateAttachmentsFound]).toEqual(["ok", "per-notice", 1]);
+    const found = tables.bids.get("R26BK00000001-000")!;
+    expect(found.requirements_status).toBe("api_only");
+    expect(found.attachments).toEqual([{ name: "공고문.hwpx", url: FILE.ntceSpecDocUrl1 }]);
+    expect(found.is_sw).toBe(true);
+    expect((found.requirements as Row[]).map((r) => r.id)).toEqual(["license"]); // API items carried over
+    expect(found.updated_at).not.toBe("2026-11-25T00:00:00.000Z");
+    const waiting = tables.bids.get("R26BK00000002-000")!;
+    expect([waiting.requirements_status, waiting.updated_at]).toEqual(["unsupported", "2026-11-25T00:00:00.000Z"]);
+  });
+
+  it("does not ask about a notice this run's lists returned", async () => {
+    const { db, tables } = memoryDb();
+    tables.bids.set("R26BK00000001-000", stored("R26BK00000001"));
+    const api = scriptedApi({ registered: [ITEM_NEGOTIATION, item("R26BK00000001")] });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect(lateCalls(api)).toEqual([]);
+    expect(s.lookups.lateAttachments).toBe("skipped");
+  });
+
+  it("asks at most the cap, and stops after a quota error without failing the run", async () => {
+    const { db, tables } = memoryDb();
+    for (let i = 0; i < LATE_ATTACHMENT_LOOKUP_CAP + 5; i++) {
+      const row = stored(`R26BK0001${String(i).padStart(4, "0")}`);
+      tables.bids.set(String(row.id), row);
+    }
+    const capped = scriptedApi({ registered: [ITEM_NEGOTIATION] });
+    await runCollect({ now: NOW, client: capped, db, log: () => {}, includePrespecs: false, force: true });
+    expect(lateCalls(capped)).toHaveLength(LATE_ATTACHMENT_LOOKUP_CAP);
+
+    const quota = scriptedApi({
+      registered: [ITEM_NEGOTIATION],
+      fail: (operation, params) => (operation === OPS.bidListServc && params.inqryDiv === INQRY_DIV.byNumber ? new G2bQuotaError("22") : null),
+    });
+    const s = await runCollect({ now: NOW, client: quota, db, log: () => {}, includePrespecs: false, force: true });
+    expect([s.status, s.lookups.lateAttachments, s.lateAttachmentsFound]).toEqual(["ok", "failed", 0]);
+    expect(lateCalls(quota).length).toBeLessThanOrEqual(4);
   });
 });
