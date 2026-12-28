@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createG2bClient, normalizeServiceKey } from "./client";
+import { createG2bClient, normalizeServiceKey, retryAfterMs } from "./client";
 import { G2bDeadlineError, G2bKeyError, G2bQuotaError } from "./envelope";
-import { BID_SERVICE, OPS } from "./spec";
+import { BID_SERVICE, OPS, REQUEST_INTERVAL_MS, THROTTLE_PAUSES_MS } from "./spec";
 import { errorEnvelope, gatewayXmlError, okEnvelope } from "./__fixtures__/g2b";
 
 const KEY = "test+Key/With==Chars";
@@ -207,6 +207,101 @@ describe("G2bClient.list", () => {
     await c.list(BID_SERVICE, OPS.bidListServc, params);
     await c.list(BID_SERVICE, OPS.bidRegion, params);
     expect(c.stats()).toEqual({ requests: 2, byOperation: { getBidPblancListInfoServc02: 1, getBidPblancListInfoPrtcptPsblRgn02: 1 } });
+  });
+});
+
+describe("request pace and rate limits", () => {
+  /** A clock that moves only when the client sleeps; `starts` are the request times. */
+  function paced(handler: (n: number, at: number) => { status?: number; body: string; headers?: { [k: string]: string } }) {
+    let t = 1_000_000;
+    const timers: { at: number; go: () => void }[] = [];
+    let running = false;
+    // Wake sleepers in time order, after everything runnable has run.
+    const drain = async () => {
+      if (running) return;
+      running = true;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (timers.length === 0) break;
+        timers.sort((a, b) => a.at - b.at);
+        const next = timers.shift()!;
+        t = Math.max(t, next.at);
+        next.go();
+      }
+      running = false;
+    };
+    const starts: number[] = [];
+    const logs: string[] = [];
+    const impl = (async () => {
+      starts.push(t);
+      const r = handler(starts.length, t);
+      return new Response(r.body, { status: r.status ?? 200, headers: r.headers });
+    }) as unknown as typeof fetch;
+    const c = createG2bClient({
+      serviceKey: KEY,
+      fetch: impl,
+      now: () => t,
+      sleep: (ms) => new Promise<void>((go) => (timers.push({ at: t + ms, go }), void drain())),
+      log: (l) => logs.push(l),
+    });
+    const ask = (i: number, deadline?: number) => c.list(BID_SERVICE, OPS.bidListServc, { inqryDiv: "2", bidNtceNo: `R26BK${i}` }, { maxPages: 1, deadline });
+    return { ask, starts, logs, now: () => t };
+  }
+  const ok = { body: okEnvelope(rows(1)) };
+  const limited = { status: 429, body: "" };
+
+  it("starts requests at least the interval apart, however many are asked for at once", async () => {
+    const { ask, starts } = paced(() => ok);
+    await Promise.all(Array.from({ length: 6 }, (_, i) => ask(i)));
+    expect(starts).toHaveLength(6);
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(REQUEST_INTERVAL_MS);
+  });
+
+  it("answers every lookup when the limit lifts during a pause, with one pause for the whole burst", async () => {
+    // Requests 3 to 5 are refused, whatever is asked; the pause ends the limit.
+    const { ask, starts, logs } = paced((n) => (n >= 3 && n <= 5 ? limited : ok));
+    const results = await Promise.all(Array.from({ length: 8 }, (_, i) => ask(i)));
+    expect(results.every((r) => r.items.length === 1)).toBe(true);
+    const pauses = logs.filter((l) => l.includes("rate limited"));
+    expect(pauses.length).toBeGreaterThanOrEqual(1);
+    expect(pauses.length).toBeLessThanOrEqual(THROTTLE_PAUSES_MS.length);
+    const gaps = starts.slice(1).map((s, i) => s - starts[i]);
+    expect(Math.max(...gaps)).toBeGreaterThanOrEqual(THROTTLE_PAUSES_MS[0] - REQUEST_INTERVAL_MS);
+  });
+
+  it("gives up after the last pause, then fails later requests at once until one succeeds", async () => {
+    let blocked = true;
+    const { ask, starts, now } = paced(() => (blocked ? limited : ok));
+    const began = now();
+    await expect(ask(1)).rejects.toMatchObject({ kind: "throttle", httpStatus: 429 });
+    expect(starts).toHaveLength(THROTTLE_PAUSES_MS.length + 1);
+    expect(now() - began).toBeGreaterThanOrEqual(THROTTLE_PAUSES_MS.reduce((a, b) => a + b, 0));
+    await expect(ask(2)).rejects.toMatchObject({ kind: "throttle" });
+    expect(starts).toHaveLength(THROTTLE_PAUSES_MS.length + 2);
+    blocked = false;
+    await ask(3);
+    blocked = true;
+    await expect(ask(4)).rejects.toMatchObject({ kind: "throttle" }); // the pauses are available again
+    expect(starts).toHaveLength(THROTTLE_PAUSES_MS.length * 2 + 4);
+  });
+
+  it("waits as long as Retry-After asks when that is longer than its own pause", async () => {
+    const { ask, starts } = paced((n) => (n === 1 ? { ...limited, headers: { "retry-after": "25" } } : ok));
+    await ask(1);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(25_000);
+  });
+
+  it("does not wait out a pause that ends after the deadline", async () => {
+    const { ask, starts, now } = paced(() => limited);
+    await expect(ask(1, now() + 5_000)).rejects.toMatchObject({ kind: "throttle" });
+    expect(starts).toHaveLength(1);
+  });
+
+  it("reads Retry-After as seconds or a date", () => {
+    const at = Date.parse("2026-12-28T03:23:00Z");
+    expect(retryAfterMs("7", at)).toBe(7_000);
+    expect(retryAfterMs("Mon, 28 Dec 2026 03:23:30 GMT", at)).toBe(30_000);
+    expect([retryAfterMs(null, at), retryAfterMs("0", at), retryAfterMs("soon", at)]).toEqual([undefined, undefined, undefined]);
   });
 });
 

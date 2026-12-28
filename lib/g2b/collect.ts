@@ -58,9 +58,11 @@ import "server-only";
 //   기초금액        ≤ BASE_PRICE_LOOKUP_CAP (30), open 적격심사 SW notices without one
 //   늦은 첨부       ≤ LATE_ATTACHMENT_LOOKUP_CAP (60) on the 용역 list operation
 // ≈ 65 per operation per run at most; 4 runs a day ≤ 260 per operation, far
-// below 1,000 per operation per day. If the API only takes 100 rows per page,
-// a range call is capped at ELIGIBILITY_MAX_PAGES (60): ≤ 100 per operation
-// per run, ≤ 400 per day. Each request may be retried twice on transient errors.
+// below 1,000 per operation per day. The client starts them at least 0.5 s
+// apart (spec.ts REQUEST_INTERVAL_MS), so a usual weekday run of about 90
+// requests takes about 45 s. If the API only takes 100 rows per page, a range
+// call is capped at ELIGIBILITY_MAX_PAGES (60): ≤ 100 per operation per run,
+// ≤ 400 per day. Each request may be retried twice on transient errors.
 
 import { adminConfigured, createAdminClient, type AdminClient } from "../supabase/admin";
 import type { Attachment } from "../domain/types";
@@ -70,7 +72,7 @@ import type { CollectionRunUpdate } from "../db/types";
 import { isMissingFunction, isMissingRelation, isUniqueViolation, logOnce } from "../jobs/pg";
 import { expireStaleRuns, updateRun } from "../jobs/runs";
 import { createG2bClient, type G2bClient, type QueryParams } from "./client";
-import { G2bDeadlineError, G2bError, G2bKeyError, G2bQuotaError, redactSecret, type G2bItem } from "./envelope";
+import { G2bDeadlineError, G2bError, redactSecret, stopsLookups, type G2bItem } from "./envelope";
 import { mergeBid, mergeLinks, EXISTING_BID_COLUMNS, type ExistingBid, type MergeDecision } from "./merge";
 import {
   attachmentsFromRows,
@@ -227,9 +229,6 @@ function withDeadline(client: G2bClient, deadline: number): G2bClient {
     stats: () => client.stats(),
   };
 }
-
-/** Errors after which no further per-notice request of the same kind is worth sending in this run. */
-const stopsLookups = (err: unknown) => err instanceof G2bQuotaError || err instanceof G2bKeyError || err instanceof G2bDeadlineError;
 
 // ---- API lookups -----------------------------------------------------------------------
 

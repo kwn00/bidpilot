@@ -59,6 +59,8 @@
 // [L1] The first live run (2026-12-01), see the paragraph above.
 // [L2] Raw responses stored by the production collector (bids.raw, prespecs.raw),
 //      read with read-only SQL on 2026-12-13. Counts are of that day's rows.
+// [L3] The production collect run of 2026-12-28 12:23 KST (Vercel function log), and the
+//      기초금액 stored in the production database by then (read-only SQL).
 // [S7] Web search 2026-12-13, developer repos and PRs (JinhyeokKo/bid-mcp README,
 //      kakao-harris-lee/bid-vector-v2 PR 130, hyukcap-rgb/brobro PR 1): the
 //      attachment operation getBidPblancListInfoAtchFileInfo02 needs bsnsDivCd
@@ -136,7 +138,7 @@ export const OPS = {
   /** 첨부파일정보조회, split out of the list in v1.3 [O1][S5][L1]. Only called on the v1.3 address. */
   bidAttachments: "getBidPblancListInfoAtchFileInfo",
   /**
-   * 용역 기초금액조회 [S8]. UNVERIFIED: secondary sources only. Asked per notice
+   * 용역 기초금액조회 [S8][L3]: 93 notices have an amount stored from it. Asked per notice
    * (inqryDiv=2, bidNtceNo) for open 적격심사 SW notices without a 기초금액 (base-price.ts).
    */
   bidBasisAmountServc: "getBidPblancListInfoServcBsisAmount",
@@ -199,6 +201,18 @@ export const DAILY_LIMIT_PER_OPERATION = 1000;
 
 /** Per-notice fallback lookups allowed per operation per run (keeps the daily budget predictable). */
 export const PER_NOTICE_LOOKUP_CAP = 40;
+
+/**
+ * Least time between two request starts, over all operations (client.ts). [L3]: about 70 requests
+ * in 8 seconds were answered, the last 30 of them (용역 목록, by number) within 0.3 s; the next ones
+ * got HTTP 429, and so did every retry over the following 5 seconds at 2 to 4 requests a second.
+ * So the limit is not a plain per-second one; its real window and count are UNVERIFIED (no official
+ * figure found). Half a second keeps the largest run (all per-notice caps, ~230 requests) near 2 minutes.
+ */
+export const REQUEST_INTERVAL_MS = 500;
+
+/** Pauses for every request after a rate limit answer, one per episode in a row (client.ts). */
+export const THROTTLE_PAUSES_MS: readonly number[] = [10_000, 30_000, 60_000];
 
 // ---- result codes ------------------------------------------------------------------
 
@@ -319,7 +333,7 @@ export const ATTACHMENT_FIELDS = {
   url: ["atchFileUrl", "fileUrl", "ntceSpecDocUrl"],
 } as const;
 
-/** 기초금액 row fields (용역) [S8]. UNVERIFIED: secondary sources only. */
+/** 기초금액 row fields (용역) [S8]. no, ord and amount: [L3]. The 예비가격 range fields: UNVERIFIED, secondary sources only. */
 export const BASIS_FIELDS = {
   no: "bidNtceNo",
   ord: "bidNtceOrd",
@@ -336,8 +350,8 @@ export const BASE_PRICE_LOOKUP_CAP = 30;
 /**
  * Open notices without attachments asked about again per collect run (late-attachments.ts), one
  * request each to the 용역 list operation with inqryDiv=2 (4 runs a day ≤ 240 of its 1,000).
- * UNVERIFIED on that operation: [S1] documents inqryDiv=2 with bidNtceNo, and the production key
- * has used it on the 면허제한, 지역, 첨부 and 기초금액 operations only.
+ * inqryDiv=2 with bidNtceNo alone [S1] works on that operation: 30 lookups of the first run each
+ * returned the one notice asked for [L3].
  */
 export const LATE_ATTACHMENT_LOOKUP_CAP = 60;
 

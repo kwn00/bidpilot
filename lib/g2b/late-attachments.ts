@@ -19,12 +19,12 @@
 // - A row is written only when files were found. The write goes through
 //   mergeBid, which sets a notice that gained files back to api_only with a
 //   fresh attempt count, so the next extraction run reads them.
-// - Stops on a quota, key or deadline error, or when the caller says so.
+// - Stops on a quota, key, rate limit or deadline error (envelope.ts stopsLookups), or when the caller says so.
 
 import type { AdminClient } from "../supabase/admin";
 import { parseAttachments } from "../db/mappers";
 import type { G2bClient } from "./client";
-import { G2bDeadlineError, G2bKeyError, G2bQuotaError, redactSecret } from "./envelope";
+import { redactSecret, stopsLookups } from "./envelope";
 import { EXISTING_BID_COLUMNS, mergeBid, type ExistingBid } from "./merge";
 import { normalizeBid, noticeKey } from "./normalize";
 import { BID_SERVICE, INQRY_DIV, LATE_ATTACHMENT_LOOKUP_CAP, OPS } from "./spec";
@@ -43,8 +43,6 @@ export interface LateAttachmentResult {
 
 /** Rows read to find the candidates among them (open notices whose extraction ended without a result). */
 const READ_LIMIT = 500;
-
-const stops = (err: unknown) => err instanceof G2bQuotaError || err instanceof G2bKeyError || err instanceof G2bDeadlineError;
 
 const text = (err: unknown, secret: string) => redactSecret(err instanceof Error ? err.message : String(err), secret).slice(0, 300);
 
@@ -110,7 +108,7 @@ export async function fillLateAttachments(opts: {
       log(`[collect] ${c.id}: attachments appeared after the notice, queued for extraction`);
     } catch (err) {
       failures++;
-      if (stops(err)) stop = true;
+      if (stopsLookups(err)) stop = true;
       warning ??= `늦은 첨부 조회 실패: ${text(err, secret)}`;
     }
   };

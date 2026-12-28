@@ -14,11 +14,11 @@
 //   of the 공고번호 agrees on one.
 // - The write sets base_price only, only where it is still null, and leaves
 //   updated_at alone: an extraction in flight is not voided by it.
-// - Stops on a quota, key or deadline error, or when the caller says so.
+// - Stops on a quota, key, rate limit or deadline error (envelope.ts stopsLookups), or when the caller says so.
 
 import type { AdminClient } from "../supabase/admin";
 import type { G2bClient } from "./client";
-import { G2bDeadlineError, G2bKeyError, G2bQuotaError, redactSecret, type G2bItem } from "./envelope";
+import { redactSecret, stopsLookups, type G2bItem } from "./envelope";
 import { amountField, field } from "./normalize";
 import { BASE_PRICE_LOOKUP_CAP, BASIS_FIELDS, BID_SERVICE, INQRY_DIV, OPS } from "./spec";
 
@@ -41,8 +41,6 @@ interface Candidate {
 }
 
 const CANDIDATE_COLUMNS = "id,bid_no,bid_ord";
-
-const stops = (err: unknown) => err instanceof G2bQuotaError || err instanceof G2bKeyError || err instanceof G2bDeadlineError;
 
 const text = (err: unknown, secret: string) => redactSecret(err instanceof Error ? err.message : String(err), secret).slice(0, 300);
 
@@ -118,7 +116,7 @@ export async function fillBasePrices(opts: {
       amount = basePriceFor(r.items, c.bid_no, c.bid_ord);
     } catch (err) {
       failures++;
-      if (stops(err)) stop = true;
+      if (stopsLookups(err)) stop = true;
       warning ??= `${OPS.bidBasisAmountServc} 개별 조회 실패: ${text(err, secret)}`;
       return;
     }

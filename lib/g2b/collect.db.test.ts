@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AdminClient } from "../supabase/admin";
 import type { G2bClient, ListResult, QueryParams } from "./client";
 import { NO_SW_NOTICE_WARNING, RUN_IN_PROGRESS_REASON, runCollect, UNREADABLE_NOTICES_WARNING, ZERO_NOTICE_WARNING } from "./collect";
-import { G2bQuotaError, type G2bItem } from "./envelope";
+import { G2bError, G2bQuotaError, type G2bItem } from "./envelope";
 import { INQRY_DIV, LATE_ATTACHMENT_LOOKUP_CAP, OPS, type ServiceSpec } from "./spec";
 import {
   ITEM_CANCELLED,
@@ -851,5 +851,20 @@ describe("runCollect: attachments added after the notice", () => {
     const s = await runCollect({ now: NOW, client: quota, db, log: () => {}, includePrespecs: false, force: true });
     expect([s.status, s.lookups.lateAttachments, s.lateAttachmentsFound]).toEqual(["ok", "failed", 0]);
     expect(lateCalls(quota).length).toBeLessThanOrEqual(4);
+  });
+
+  it("stops after a rate limit the client could not wait out, and the run stays ok", async () => {
+    const { db, tables } = memoryDb();
+    for (let i = 0; i < 12; i++) {
+      const row = stored(`R26BK0002${String(i).padStart(4, "0")}`);
+      tables.bids.set(String(row.id), row);
+    }
+    const api = scriptedApi({
+      registered: [ITEM_NEGOTIATION],
+      fail: (operation, params) => (operation === OPS.bidListServc && params.inqryDiv === INQRY_DIV.byNumber ? new G2bError("throttle", "HTTP 429") : null),
+    });
+    const s = await runCollect({ now: NOW, client: api, db, log: () => {}, includePrespecs: false });
+    expect([s.status, s.lookups.lateAttachments]).toEqual(["ok", "failed"]);
+    expect(lateCalls(api).length).toBeLessThanOrEqual(4);
   });
 });
