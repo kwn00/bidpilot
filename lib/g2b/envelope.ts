@@ -16,7 +16,7 @@ export type G2bItem = { [key: string]: unknown };
 export type G2bErrorKind =
   | "range" // 07: window or page size out of range
   | "quota" // 22: daily traffic limit
-  | "throttle" // 23 / HTTP 429: too many requests per second
+  | "throttle" // 23 / HTTP 429: too many requests in a short time
   | "key" // 20/21/30/31/32/33: service key not usable for this service
   | "noService" // 12 / HTTP 404: no such service or operation
   | "param" // 06/08/10/11: bad request parameters
@@ -35,6 +35,8 @@ export class G2bError extends Error {
   readonly code: string;
   readonly httpStatus: number | undefined;
   readonly retryable: boolean;
+  /** Retry-After of a rate limit answer, when the server sent one (client.ts). */
+  retryAfterMs?: number;
 
   constructor(kind: G2bErrorKind, message: string, opts: { code?: string; httpStatus?: number; retryable?: boolean } = {}) {
     super(message);
@@ -77,6 +79,14 @@ export class G2bKeyError extends G2bError {
     this.name = "G2bKeyError";
   }
 }
+
+/**
+ * Errors after which no further per-notice request of the same kind is worth sending in this run:
+ * the quota is used up, the key is refused, the time is over, or the API still limits the rate
+ * after every pause the client makes (client.ts).
+ */
+export const stopsLookups = (err: unknown): boolean =>
+  err instanceof G2bQuotaError || err instanceof G2bKeyError || err instanceof G2bDeadlineError || (err instanceof G2bError && err.kind === "throttle");
 
 export interface Envelope {
   resultCode: string;

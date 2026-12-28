@@ -4,8 +4,16 @@ import "server-only";
 //
 // - Every response is checked through parseEnvelope (header.resultCode):
 //   03 → empty list, 07/22/30… → typed errors (envelope.ts).
-// - Timeout per request; 2 retries on network errors, timeouts, HTTP 5xx/429
+// - Timeout per request; 2 retries on network errors, timeouts, HTTP 5xx
 //   and transient result codes, with exponential backoff.
+// - Requests start at least REQUEST_INTERVAL_MS apart, whatever the operation
+//   or the caller's concurrency, so a batch of per-notice lookups never goes
+//   out as one burst (spec.ts says what the burst of 2026-12-28 met).
+// - Rate limited (HTTP 429, code 23): every request waits for a shared pause
+//   (THROTTLE_PAUSES_MS, longer each time, or the server's Retry-After), then
+//   goes on at the same pace. Requests of one burst share one pause. When the
+//   last pause did not help either, the error is thrown, and further requests
+//   fail on their first 429 until one succeeds: callers stop their lookups.
 // - Pages until totalCount at the largest page size the API accepts: when
 //   an operation answers 07 (입력범위값 초과) at PAGE_SIZE, page 1 is retried
 //   at SAFE_PAGE_SIZE and, if that works, the operation keeps the smaller
@@ -20,7 +28,7 @@ import "server-only";
 // - The service key never reaches a log line or an error message: URLs are
 //   redacted and messages pass through redactSecret.
 
-import { PAGE_SIZE, SAFE_PAGE_SIZE, type ServiceSpec, type ServiceVariant } from "./spec";
+import { PAGE_SIZE, REQUEST_INTERVAL_MS, SAFE_PAGE_SIZE, THROTTLE_PAUSES_MS, type ServiceSpec, type ServiceVariant } from "./spec";
 import { G2bDeadlineError, G2bError, G2bKeyError, parseEnvelope, redactSecret, redactUrl, type G2bItem } from "./envelope";
 
 export type QueryParams = { [key: string]: string | number | undefined };
@@ -33,9 +41,15 @@ export interface G2bClientOptions {
   timeoutMs?: number;
   /** Retries after the first attempt. Default 2. */
   retries?: number;
+  /** Least time between two request starts. Default REQUEST_INTERVAL_MS. */
+  intervalMs?: number;
+  /** Pauses after a rate limit answer, one per episode in a row. Default THROTTLE_PAUSES_MS. */
+  throttlePausesMs?: readonly number[];
   /** Base backoff in ms (doubled per retry, plus jitter). Default 600. */
   backoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** The clock (epoch ms). Injected for tests, together with `sleep`. */
+  now?: () => number;
   pageSize?: number;
   /** Hard cap on pages per list call (keeps a run inside its time and traffic budget). Default 40. */
   maxPages?: number;
@@ -70,6 +84,9 @@ export interface G2bClient {
   stats(): { requests: number; byOperation: { [operation: string]: number } };
 }
 
+/** The longest Retry-After that is honoured; a longer one would outlast the run. */
+const MAX_RETRY_AFTER_MS = 60_000;
+
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The key as the API expects it before URL encoding: decode once if it arrived pre-encoded. */
@@ -96,6 +113,9 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
   const retries = options.retries ?? 2;
   const backoffMs = options.backoffMs ?? 600;
   const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+  const intervalMs = options.intervalMs ?? REQUEST_INTERVAL_MS;
+  const throttlePauses = options.throttlePausesMs ?? THROTTLE_PAUSES_MS;
   const maxPages = options.maxPages ?? 40;
   const concurrency = Math.max(1, options.concurrency ?? 3);
   const log = options.log ?? (() => {});
@@ -106,6 +126,42 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
   const resolved = new Map<string, number>();
   const byOperation: { [operation: string]: number } = {};
   let requests = 0;
+
+  /** Earliest start of the next request. */
+  let nextStart = 0;
+  /** No request starts before this (a rate limit pause). */
+  let pausedUntil = 0;
+  /** Rate limit episodes in a row without a successful request in between. */
+  let episodes = 0;
+
+  /** Wait for this request's turn. Returns when it starts; throws when that would be past the deadline. */
+  async function takeTurn(deadline: number): Promise<number> {
+    for (;;) {
+      const at = Math.max(now(), nextStart, pausedUntil);
+      if (at >= deadline) throw new G2bDeadlineError();
+      nextStart = at + intervalMs;
+      const wait = at - now();
+      if (wait > 0) await sleep(wait);
+      // A pause that began while this request waited holds it back too.
+      if (pausedUntil <= at) return at;
+    }
+  }
+
+  /**
+   * A rate limit answer to a request that started at `startedAt`. Returns true when the
+   * request may go again (after the pause), false when it should fail.
+   */
+  function onThrottle(err: G2bError, startedAt: number, opName: string, deadline: number): boolean {
+    // Sent before the current pause began: part of the burst that caused it.
+    if (startedAt >= pausedUntil) {
+      if (episodes >= throttlePauses.length) return false;
+      const wait = Math.max(throttlePauses[episodes], Math.min(err.retryAfterMs ?? 0, MAX_RETRY_AFTER_MS));
+      episodes++;
+      pausedUntil = now() + wait;
+      log(`[g2b] ${opName}: rate limited (${safe(err.message)}); every request pauses ${wait}ms (${episodes}/${throttlePauses.length})`);
+    }
+    return pausedUntil < deadline;
+  }
 
   const safe = (text: string) => redactSecret(text, serviceKey);
 
@@ -123,7 +179,7 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
   }
 
   async function fetchOnce(url: string, opName: string, deadline: number) {
-    const remaining = deadline - Date.now();
+    const remaining = deadline - now();
     if (remaining <= 0) throw new G2bDeadlineError();
     const limit = Math.min(timeoutMs, remaining);
     const cutByDeadline = limit < timeoutMs;
@@ -147,21 +203,34 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
         if (controller.signal.aborted) throw timedOut();
         throw new G2bError("network", `응답 읽기 오류: ${safe(err instanceof Error ? err.message : String(err))}`);
       }
-      return parseEnvelope(text, res.status);
+      try {
+        return parseEnvelope(text, res.status);
+      } catch (err) {
+        if (err instanceof G2bError && err.kind === "throttle") err.retryAfterMs = retryAfterMs(res.headers.get("retry-after"), now());
+        throw err;
+      }
     } finally {
       clearTimeout(timer);
     }
   }
 
   async function request(url: string, opName: string, deadline: number) {
-    for (let attempt = 0; ; attempt++) {
+    let attempt = 0;
+    for (;;) {
+      const startedAt = await takeTurn(deadline);
       try {
-        return await fetchOnce(url, opName, deadline);
+        const env = await fetchOnce(url, opName, deadline);
+        // An answer to a request sent before the pause says nothing about whether the limit is over.
+        if (startedAt >= pausedUntil) episodes = 0;
+        return env;
       } catch (err) {
-        const retryable = err instanceof G2bError && err.retryable;
+        // A rate limit has its own pauses and does not use up the retries for other errors.
+        const throttled = err instanceof G2bError && err.kind === "throttle";
+        if (throttled && onThrottle(err, startedAt, opName, deadline)) continue;
+        const retryable = !throttled && err instanceof G2bError && err.retryable;
         const wait = backoffMs * 2 ** attempt + Math.floor(Math.random() * backoffMs);
         // A retry that could not start before the deadline is not worth the wait.
-        const outOfTime = retryable && Date.now() + wait >= deadline;
+        const outOfTime = retryable && now() + wait >= deadline;
         if (!retryable || attempt >= retries || outOfTime) {
           if (err instanceof G2bError) {
             // Name the operation; never let the key into the message.
@@ -171,6 +240,7 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
           throw new G2bError("unknown", safe(`${opName}: ${err instanceof Error ? err.message : String(err)}`));
         }
         log(`[g2b] ${opName} retry ${attempt + 1}/${retries} in ${wait}ms: ${err instanceof Error ? safe(err.message) : "error"}`);
+        attempt++;
         await sleep(wait);
       }
     }
@@ -279,6 +349,14 @@ export function createG2bClient(options: G2bClientOptions): G2bClient {
       return { requests, byOperation: { ...byOperation } };
     },
   };
+}
+
+/** A Retry-After header (seconds or an HTTP date) in ms, or undefined. */
+export function retryAfterMs(header: string | null, nowMs: number): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - nowMs;
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
 /** "fetch failed (ENOTFOUND)": undici hides the reason in `cause`. */
